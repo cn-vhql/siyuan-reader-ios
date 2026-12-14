@@ -13,11 +13,15 @@ on:
 jobs:
   build:
     name: Build unsigned ipa
-    runs-on: macos-14
+    # macos-14 镜像已于 2026-11-02 退役，请求该标签的作业会在开始前被直接取消
+    # （报 "The configuration 'macos-14-arm64-us-default' is not supported"）。
+    runs-on: macos-15
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Show toolchain
         run: |
@@ -61,7 +65,7 @@ jobs:
             SiYuanReader.xcarchive/Products/Applications/SiYuanReader.app/Info.plist || true
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: SiYuanReader-unsigned-ipa
           path: build/SiYuanReader.ipa
