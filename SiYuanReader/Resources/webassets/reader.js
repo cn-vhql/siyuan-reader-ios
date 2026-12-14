@@ -216,6 +216,14 @@
   }
 
   /** markdown-it 默认把 `[ ]` 渲染成纯文本，这里补成任务列表 */
+  /**
+   * 任务列表。
+   *
+   * 思源的任务标记除 `[ ]` / `[x]` 外还有：
+   *   `[/]` 进行中、`[-]` 已取消、`[>]` 顺延、`[?]` 待定
+   * 原生导出会把它们归一化成 `[X]`，所以调用 exportMdContent 时传了
+   * preserveTaskMarkers: true 来保留原标记，这里把它们转成对应样式。
+   */
   function applyTaskList(container) {
     container.querySelectorAll('li').forEach(function (li) {
       var first = li.firstElementChild;
@@ -223,17 +231,24 @@
       var node = target.firstChild;
       if (!node || node.nodeType !== 3) { return; }
 
-      var match = node.nodeValue.match(/^\[([ xX])\]\s+/);
+      // 思源还会写成 [/] [- ] 等带空格的变体，统一宽松匹配
+      var match = node.nodeValue.match(/^\[([ xX/\->?])\]\s+/);
       if (!match) { return; }
 
-      var checked = match[1].toLowerCase() === 'x';
+      var mark = match[1].toLowerCase();
       node.nodeValue = node.nodeValue.slice(match[0].length);
       var box = document.createElement('input');
       box.type = 'checkbox';
       box.disabled = true;
-      box.checked = checked;
+      box.checked = mark === 'x';
       target.insertBefore(box, target.firstChild);
       li.classList.add('task-item');
+
+      if (mark !== 'x' && mark !== ' ') {
+        // 非二态标记：标上 data-task 让 CSS 画成对应颜色的小方块
+        box.dataset.task = mark;
+        li.classList.add('task-item--' + (mark === '-' ? 'cancelled' : mark === '/' ? 'doing' : 'other'));
+      }
     });
   }
 

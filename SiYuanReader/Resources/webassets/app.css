@@ -100,6 +100,42 @@ li.task-item input:checked::after {
   transform: rotate(42deg);
 }
 
+/* 思源的非二态任务标记：[/] 进行中、[-] 已取消、[>] 顺延、[?] 待定。
+   导出时靠 preserveTaskMarkers 保留，reader.js 会给 input 打 data-task。 */
+li.task-item input[data-task] {
+  position: relative;
+  border-color: var(--accent);
+}
+li.task-item input[data-task]::after {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: .62em;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--accent);
+}
+/* 进行中：半个填充 */
+li.task-item input[data-task="/"] {
+  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%);
+}
+/* 已取消：删除线 + 降低对比 */
+li.task-item--cancelled { opacity: .52; text-decoration: line-through; }
+li.task-item input[data-task="-"] {
+  border-color: #e5484d;
+  background: #e5484d;
+}
+li.task-item input[data-task="-"]::after {
+  content: "–";
+  color: #fff;
+  font-size: .8em;
+}
+/* 顺延 / 待定：只换符号 */
+li.task-item input[data-task=">"]::after { content: ">"; }
+li.task-item input[data-task="?"]::after { content: "?"; }
+
 blockquote {
   margin: 1em 0;
   padding: .1em 0 .1em 1em;

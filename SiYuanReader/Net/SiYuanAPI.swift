@@ -79,11 +79,18 @@ struct SiYuanAPI {
     return payload.notebooks.filter { !($0.closed ?? false) }
   }
 
+  /// 目录列表。
+  ///
+  /// 两点来自内核源码（kernel/api/filetree.go 的 listDocsByPathContract）：
+  /// 1. `maxListCount` 默认取 `conf.fileTree.maxListCount`，**超出会静默截断**；
+  ///    传 0 表示不限制（内核将其视为 math.MaxInt）。
+  /// 2. 该接口未出现在官方公开 API 文档中，属于内部接口，不承诺兼容性——
+  ///    因此上层必须容忍字段缺失（下文全部用可选类型解码）。
   func listDocs(notebookId: String, path: String = "/") async throws -> [DocFileEntry] {
     struct Payload: Decodable { let files: [DocFileEntry]? }
     let payload: Payload = try await envelope(
       "/api/filetree/listDocsByPath",
-      body: ["notebook": notebookId, "path": path]
+      body: ["notebook": notebookId, "path": path, "maxListCount": 0]
     )
     return payload.files ?? []
   }
@@ -109,26 +116,39 @@ struct SiYuanAPI {
   }
 
   /// 导出文档 Markdown（带 frontmatter，正文干净、无块属性噪音）
+  ///
+  /// `preserveTaskMarkers: true`：默认行为会把 `[/]`（进行中）、`[-]`（已取消）
+  /// 一律归一化成 `[X]`，丢失任务状态。传 true 保留原始标记，由前端渲染成对应样式。
   func exportMarkdown(docId: String) async throws -> (markdown: String, hPath: String) {
     struct Payload: Decodable {
       let content: String?
       let hPath: String?
     }
-    let payload: Payload = try await envelope("/api/export/exportMdContent", body: ["id": docId])
+    let payload: Payload = try await envelope(
+      "/api/export/exportMdContent",
+      body: ["id": docId, "preserveTaskMarkers": true]
+    )
     return (payload.content ?? "", payload.hPath ?? "")
   }
 
   /// 只读 SQL：解析块 / 文档归属关系，用于链接跳转
+  /// 只读 SQL。
+  ///
+  /// 必须显式传 `mode: "readonly"`：官方文档（docs/API.zh-CN.md 的 `/api/query/sql` 段）
+  /// 明确说明**省略 mode 时允许单条读写语句**（INSERT/UPDATE/DELETE/DDL 都会真的执行）。
+  /// 本地 `hasPrefix("select")` 检查只是门口的栅栏，真正的保证必须来自内核的 readonly 模式。
   func runReadOnlySQL(_ stmt: String) async throws -> [[String: Any]] {
     let normalized = stmt.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard normalized.hasPrefix("select") else { throw APIError.badURL("仅允许 select 查询") }
+    guard normalized.hasPrefix("select") || normalized.hasPrefix("with") else {
+      throw APIError.badURL("仅允许 select / with 查询")
+    }
 
     guard let url = endpointURL("api/query/sql") else { throw APIError.badURL("api/query/sql") }
     var request = URLRequest(url: url, timeoutInterval: 20)
     request.httpMethod = "POST"
     request.setValue("Token \(server.token)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.httpBody = try JSONSerialization.data(withJSONObject: ["stmt": stmt])
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["stmt": stmt, "mode": "readonly"])
 
     let (data, response) = try await session.data(for: request)
     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
