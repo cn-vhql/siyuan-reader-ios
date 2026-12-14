@@ -147,9 +147,12 @@ struct ReaderWebView: UIViewRepresentable {
     // MARK: WKScriptMessageHandler
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-      let body = message.body
+      // WKScriptMessage.body 在主 actor 上隔离（WKScriptMessage.h 里声明为 readonly copy id body）；
+      // 在 nonisolated 上上下文里直接读，Swift 6 语言模式下会报错。
+      // 注意不能用 MainActor.assumeIsolated：它要求 iOS 17，而本项目支持 iOS 15。
+      // 这里只把读取移进 @MainActor 闭包，不在非隔离上下文里触碰 body。
       Task { @MainActor [weak self] in
-        self?.handle(body: body)
+        self?.handle(body: message.body)
       }
     }
 

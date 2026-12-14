@@ -34,9 +34,13 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     // siyuan-asset://assets/xxx.png → host="assets", percentEncodedPath="/xxx.png"
     // 拼回思源真实路径 /assets/xxx.png。
-    // 用 percentEncodedPath（而非 path）：中文/空格文件名解码后再拼 URL 会失败，
-    // 保持百分号编码原样最稳。
-    var path = requested.percentEncodedPath.isEmpty ? "/" : requested.percentEncodedPath
+    //
+    // 用 percentEncodedPath（而非 path）保持百分号编码原样：中文/空格文件名若先解码
+    // 再拼 URL 会失败。注意 `URL.percentEncodedPath` 是 iOS 16 API；本项目最低 iOS 15，
+    // 必须走 URLComponents（`percentEncodedPath`/`percentEncodedQuery` 自 iOS 7 起可用）。
+    let components = URLComponents(url: requested, resolvingAgainstBaseURL: false)
+    let encodedPath = components?.percentEncodedPath ?? ""
+    var path = encodedPath.isEmpty ? "/" : encodedPath
     if !path.hasPrefix("/") { path = "/" + path }
 
     if let host = requested.host, !host.isEmpty, host != "assets" {
@@ -45,7 +49,7 @@ final class AssetSchemeHandler: NSObject, WKURLSchemeHandler {
     if !path.hasPrefix("/assets/") && path != "/assets" {
       path = "/assets" + path
     }
-    if let query = requested.percentEncodedQuery, !query.isEmpty {
+    if let query = components?.percentEncodedQuery, !query.isEmpty {
       path += "?" + query
     }
 
