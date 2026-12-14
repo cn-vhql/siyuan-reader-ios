@@ -1,0 +1,19 @@
+# macOS / Xcode
+.DS_Store
+build/
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcuserstate
+xcuserdata/
+
+# XcodeGen 生成物（工程由 project.yml 生成，不入库）
+*.xcodeproj
+
+# 前端工具
+node_modules/
+package-lock.json
+
+# 归档产物
+*.xcarchive
+*.ipa

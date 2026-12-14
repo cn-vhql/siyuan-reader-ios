@@ -1,0 +1,475 @@
+/* SiYuan Reader — WebView 侧渲染器
+ * 职责：
+ *  1. 把导出得到的 Markdown 渲染成 HTML（markdown-it + KaTeX + Mermaid + highlight.js）
+ *  2. 重写图片路径为 siyuan-asset:// 自定义 scheme（内核资源需鉴权）
+ *  3. 把 siyuan:// 链接点击回传给原生，由原生决定跳转
+ * 约束：全部资源本地内置，不发起任何外网请求。
+ */
+(function () {
+  'use strict';
+
+  var ROOT = document.getElementById('root');
+  var mermaidLoading = null;
+
+  // ---------------------------------------------------------------- KaTeX 插件
+
+  /**
+   * 判断 `$` 能否开启/闭合行内公式。
+   *
+   * 中文排版里常见 `公式 $x$ 和后文`，因此不能照搬 markdown-it-katex 的
+   * "闭合 $ 后不能是空格" 规则，否则中英文混排会全部解析失败。
+   * 这里只做最小必要的约束：
+   *   - 不能开启：`$` 后紧跟空白或数字（`$5`、`$ x`）
+   *   - 不能闭合：`$` 前是空白（`x $`），或后紧跟数字（`$x$5`）
+   */
+  function canOpenMath(state, pos) {
+    var next = pos + 1 <= state.posMax ? state.src.charCodeAt(pos + 1) : -1;
+    if (next === -1) { return false; }
+    if (next === 0x20 || next === 0x09 || next === 0x0a) { return false; }
+    if (next >= 0x30 && next <= 0x39) { return false; }
+    return true;
+  }
+
+  function canCloseMath(state, pos) {
+    var prev = pos > 0 ? state.src.charCodeAt(pos - 1) : -1;
+    var next = pos + 1 <= state.posMax ? state.src.charCodeAt(pos + 1) : -1;
+    if (prev === -1) { return false; }
+    if (prev === 0x20 || prev === 0x09 || prev === 0x0a) { return false; }
+    if (next >= 0x30 && next <= 0x39) { return false; }
+    return true;
+  }
+
+  function mathInline(state, silent) {
+    if (state.src[state.pos] !== '$') { return false; }
+    // 不满足开启条件时返回 false，让默认 text 规则把 `$` 当普通字符处理；
+    // 直接改 state.pending 会绕过 markdown-it 的 token 边界，容易吞字符。
+    if (!canOpenMath(state, state.pos)) { return false; }
+
+    var start = state.pos + 1;
+    var match = start;
+    var found = -1;
+
+    while ((match = state.src.indexOf('$', match)) !== -1) {
+      // 跳过被转义的 \$
+      var slashCount = 0;
+      var probe = match - 1;
+      while (probe >= start && state.src[probe] === '\\') { slashCount += 1; probe -= 1; }
+      if (slashCount % 2 === 1) { match += 1; continue; }
+      if (canCloseMath(state, match)) { found = match; break; }
+      match += 1;
+    }
+
+    if (found === -1 || found === start) { return false; }
+
+    if (!silent) {
+      var token = state.push('math_inline', 'math', 0);
+      token.markup = '$';
+      token.content = state.src.slice(start, found);
+    }
+    state.pos = found + 1;
+    return true;
+  }
+
+  function mathBlock(state, startLine, endLine, silent) {
+    var start = state.bMarks[startLine] + state.tShift[startLine];
+    var max = state.eMarks[startLine];
+
+    if (start + 2 > max) { return false; }
+    if (state.src.slice(start, start + 2) !== '$$') { return false; }
+
+    var pos = start + 2;
+    var firstLine = state.src.slice(pos, max);
+    var found = false;
+    var lastLine = '';
+
+    if (firstLine.trim().slice(-2) === '$$') {
+      firstLine = firstLine.trim().slice(0, -2);
+      found = true;
+    }
+
+    var next = startLine;
+
+    // 单行形式 `$$x$$` 已在上面闭合，不能再向下扫描，
+    // 否则会把后面若干行一起吞进来（state.line 也会跳过头）。
+    if (!found) {
+      for (;;) {
+        next += 1;
+        if (next >= endLine) { break; }
+        pos = state.bMarks[next] + state.tShift[next];
+        max = state.eMarks[next];
+
+        if (pos < max && state.tShift[next] < state.blkIndent) { break; }
+        if (state.src.slice(pos, max).trim().slice(-2) === '$$') {
+          var lastPos = state.src.slice(0, max).lastIndexOf('$$');
+          lastLine = state.src.slice(pos, lastPos);
+          found = true;
+          break;
+        }
+      }
+    }
+
+    // 没有闭合的 `$$` 必须交回给 paragraph 规则，
+    // 否则整个 `$$` 会一路吃到文末，把后面的正文全当公式内容。
+    if (!found) { return false; }
+
+    state.line = next + 1;
+    var token = state.push('math_block', 'math', 0);
+    token.block = true;
+    token.content =
+      (firstLine && firstLine.trim() ? firstLine + '\n' : '') +
+      state.getLines(startLine + 1, next, state.tShift[startLine], true) +
+      (lastLine && lastLine.trim() ? lastLine : '');
+    token.map = [startLine, state.line];
+    token.markup = '$$';
+    return true;
+  }
+
+  function katexPlugin(md, options) {
+    options = options || {};
+
+    function renderMath(src, displayMode) {
+      if (typeof katex === 'undefined') { return escapeHtml(src); }
+      try {
+        return katex.renderToString(src, {
+          displayMode: displayMode,
+          throwOnError: options.throwOnError !== false ? false : true,
+          errorColor: '#cc0000',
+          strict: 'ignore',
+          trust: false,
+          macros: options.macros || {}
+        });
+      } catch (err) {
+        return '<span class="katex-error">' + escapeHtml(String(err)) + '</span>';
+      }
+    }
+
+    md.inline.ruler.after('escape', 'math_inline', mathInline);
+    md.block.ruler.after('blockquote', 'math_block', mathBlock, {
+      alt: ['paragraph', 'reference', 'blockquote', 'list']
+    });
+    md.renderer.rules.math_inline = function (tokens, idx) {
+      return renderMath(tokens[idx].content, false);
+    };
+    md.renderer.rules.math_block = function (tokens, idx) {
+      return '<div class="math-block">' + renderMath(tokens[idx].content, true) + '</div>\n';
+    };
+  }
+
+  // ---------------------------------------------------------------- 工具函数
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /** 去掉导出时附带的 YAML frontmatter，避免被渲染成表格或分隔线 */
+  function stripFrontMatter(markdown) {
+    var text = markdown.replace(/^\uFEFF/, '');
+    var match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    if (match) { return text.slice(match[0].length); }
+    return text;
+  }
+
+  /** 思源导出偶尔带零宽字符段落占位，清理掉 */
+  function normalizeZeros(text) {
+    return text
+      .replace(/^[\u200b\u200c\u200d\ufeff]+$/gm, '')
+      .replace(/\u00a0/g, ' ');
+  }
+
+  /**
+   * 思源把块属性写成 IAL：`...{: style="width: 1116px;"}`。
+   * 导出 Markdown 会带上它，markdown-it 不认识会当正文输出，
+   * 这里统一剥掉，并把 width 抽出来留给图片渲染使用。
+   */
+  function stripIAL(markdown) {
+    return markdown.replace(/\{:[^{}]*\}/g, '');
+  }
+
+  /** 相对资源路径 → siyuan-asset:// 自定义 scheme */
+  function toAssetURL(raw) {
+    if (!raw) { return raw; }
+    var src = String(raw).trim();
+    if (/^(https?:|data:|blob:|siyuan-asset:)/i.test(src)) { return src; }
+    var cleaned = src.replace(/^\.\//, '').replace(/^\//, '');
+    if (cleaned.indexOf('assets/') !== 0) { cleaned = 'assets/' + cleaned; }
+    return 'siyuan-asset://' + cleaned;
+  }
+
+  /** 给容器内所有相对图片/视频路径加自定义 scheme */
+  function rewriteAssets(container) {
+    container.querySelectorAll('img, video, audio, source').forEach(function (el) {
+      ['src', 'data-src', 'poster'].forEach(function (attr) {
+        var value = el.getAttribute(attr);
+        if (value) { el.setAttribute(attr, toAssetURL(value)); }
+      });
+      el.removeAttribute('srcset');
+      var link = el.closest('a');
+      if (link) { link.removeAttribute('href'); }
+      el.setAttribute('loading', 'lazy');
+      el.setAttribute('decoding', 'async');
+    });
+  }
+
+  /** markdown-it 默认把 `[ ]` 渲染成纯文本，这里补成任务列表 */
+  function applyTaskList(container) {
+    container.querySelectorAll('li').forEach(function (li) {
+      var first = li.firstElementChild;
+      var target = first && first.tagName === 'P' ? first : li;
+      var node = target.firstChild;
+      if (!node || node.nodeType !== 3) { return; }
+
+      var match = node.nodeValue.match(/^\[([ xX])\]\s+/);
+      if (!match) { return; }
+
+      var checked = match[1].toLowerCase() === 'x';
+      node.nodeValue = node.nodeValue.slice(match[0].length);
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.disabled = true;
+      box.checked = checked;
+      target.insertBefore(box, target.firstChild);
+      li.classList.add('task-item');
+    });
+  }
+
+  /// 已尝试加载过的扩展语言，避免重复插入 script
+  var extraLangs = {};
+
+  /// highlight.js 的 common bundle 不含 dockerfile / nginx 等，
+  /// 按需从 vendor/langs/ 补载一次（全部离线，位于 App bundle 内）
+  function ensureLanguage(lang, done) {
+    if (typeof hljs === 'undefined' || !lang) { done(); return; }
+    if (hljs.getLanguage(lang)) { done(); return; }
+    if (extraLangs[lang]) { extraLangs[lang].push(done); return; }
+
+    extraLangs[lang] = [done];
+    var script = document.createElement('script');
+    script.src = 'vendor/langs/' + lang + '.min.js';
+    script.onload = function () { flush(lang); };
+    script.onerror = function () { flush(lang); };
+    document.head.appendChild(script);
+  }
+
+  function flush(lang) {
+    var waiting = extraLangs[lang] || [];
+    extraLangs[lang] = [];
+    waiting.forEach(function (fn) { try { fn(); } catch (_) {} });
+  }
+
+  /// 从 class 名里取语言：markdown-it 输出 language-python / lang-python
+  function langOf(code) {
+    var match = /(?:^|\s)(?:language|lang)-([\w+#-]+)/.exec(code.className || '');
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  function highlightAll(container) {
+    if (typeof hljs === 'undefined') { return; }
+    container.querySelectorAll('pre > code').forEach(function (code) {
+      if (code.dataset.highlighted === 'yes') { return; }
+      if (code.parentElement.classList.contains('mermaid-source')) { return; }
+      var lang = langOf(code);
+      if (lang === 'mermaid') { return; }
+
+      var run = function () {
+        if (code.dataset.highlighted === 'yes') { return; }
+        try {
+          hljs.highlightElement(code);
+        } catch (_) { /* 语言仍不可用时保持纯文本 */ }
+      };
+
+      if (lang) { ensureLanguage(lang, run); } else { run(); }
+    });
+  }
+
+  // ---------------------------------------------------------------- Mermaid
+
+  function loadMermaid() {
+    if (window.mermaid) { return Promise.resolve(window.mermaid); }
+    if (mermaidLoading) { return mermaidLoading; }
+
+    mermaidLoading = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = 'vendor/mermaid.min.js';
+      script.onload = function () {
+        try {
+          var dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+          window.mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: 'loose',
+            theme: dark ? 'dark' : 'default',
+            fontFamily: '-apple-system, "PingFang SC", sans-serif'
+          });
+          resolve(window.mermaid);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      script.onerror = function () { reject(new Error('mermaid 载入失败')); };
+      document.head.appendChild(script);
+    });
+    return mermaidLoading;
+  }
+
+  function renderMermaid(container) {
+    var blocks = Array.prototype.slice.call(
+      container.querySelectorAll('pre > code.language-mermaid, pre > code.lang-mermaid')
+    );
+    if (!blocks.length) { return Promise.resolve(); }
+
+    blocks.forEach(function (code) {
+      var pre = code.parentElement;
+      var wrap = document.createElement('div');
+      wrap.className = 'mermaid-wrap';
+      var holder = document.createElement('pre');
+      holder.className = 'mermaid';
+      holder.textContent = code.textContent;
+      wrap.appendChild(holder);
+      pre.replaceWith(wrap);
+    });
+
+    var nodes = container.querySelectorAll('.mermaid');
+    if (!nodes.length) { return Promise.resolve(); }
+
+    return loadMermaid().then(function (mermaid) {
+      if (typeof mermaid.run === 'function') {
+        return mermaid.run({ nodes: nodes });
+      }
+      return Promise.all(Array.prototype.map.call(nodes, function (node, index) {
+        return mermaid.render('mermaid-' + Date.now() + '-' + index, node.textContent)
+          .then(function (result) { node.innerHTML = result.svg; });
+      }));
+    }).catch(function () {
+      nodes.forEach(function (node) {
+        node.className = 'mermaid-source';
+        node.textContent = node.textContent;
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------- 配置与实例
+
+  var md = window.markdownit({
+    html: true,
+    linkify: false,
+    typographer: false,
+    breaks: false,
+    highlight: null
+  });
+
+  md.use(katexPlugin, {});
+
+  md.renderer.rules.image = function (tokens, idx, options, env, self) {
+    var token = tokens[idx];
+    var src = token.attrGet('src') || '';
+    var alt = self.renderInlineAsText(token.children || [], options, env);
+    var title = token.attrGet('title');
+
+    var attrs = ' src="' + escapeHtml(toAssetURL(src)) + '"';
+    attrs += ' alt="' + escapeHtml(alt) + '"';
+    if (title) { attrs += ' title="' + escapeHtml(title) + '"'; }
+    attrs += ' loading="lazy" decoding="async"';
+
+    // markdown-it 不会给 image token 写 meta.inline；用 level 判断是否在段落内
+    var inline = token.level > 0;
+    if (inline) { return '<img' + attrs + ' class="inline-img">'; }
+    return '<img' + attrs + '>';
+  };
+
+  // 链接：思源内部链接交给原生处理
+  var defaultLinkOpen = md.renderer.rules.link_open ||
+    function (tokens, idx, options, env, self) { return self.renderToken(tokens, idx, options); };
+
+  md.renderer.rules.link_open = function (tokens, idx, options, env, self) {
+    var href = tokens[idx].attrGet('href') || '';
+    if (/^siyuan:\/\//i.test(href)) {
+      tokens[idx].attrSet('data-siyuan-href', href);
+      tokens[idx].attrSet('href', '#');
+    } else if (/^(https?:)?\/\//i.test(href)) {
+      tokens[idx].attrSet('rel', 'noopener noreferrer');
+    }
+    return defaultLinkOpen(tokens, idx, options, env, self);
+  };
+
+  // ---------------------------------------------------------------- 与原生交互
+
+  function postNative(payload) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.reader) {
+        window.webkit.messageHandlers.reader.postMessage(payload);
+      }
+    } catch (_) { /* 非 WKWebView 环境忽略 */ }
+  }
+
+  document.addEventListener('click', function (event) {
+    var anchor = event.target && event.target.closest ? event.target.closest('a') : null;
+    if (!anchor) { return; }
+
+    var siyuanHref = anchor.getAttribute('data-siyuan-href');
+    if (siyuanHref) {
+      event.preventDefault();
+      postNative({ type: 'siyuanLink', href: siyuanHref });
+      return;
+    }
+
+    var href = anchor.getAttribute('href');
+    if (!href || href.charAt(0) === '#') { return; }
+    if (/^(https?:)?\/\//i.test(href)) {
+      event.preventDefault();
+      postNative({ type: 'externalLink', href: href });
+    }
+  }, true);
+
+  // ---------------------------------------------------------------- 渲染入口
+
+  function renderError(message) {
+    ROOT.innerHTML = '<div class="error-box">' + escapeHtml(message) + '</div>';
+  }
+
+  function render(markdown, options) {
+    options = options || {};
+    try {
+      if (!markdown) {
+        renderError('文档内容为空');
+        return;
+      }
+
+      var text = normalizeZeros(stripIAL(stripFrontMatter(markdown)));
+      var html = md.render(text);
+      ROOT.innerHTML = html;
+
+      applyTaskList(ROOT);
+      rewriteAssets(ROOT);
+      highlightAll(ROOT);
+
+      renderMermaid(ROOT);
+
+      // 恢复滚动位置（同文档重渲染时）
+      if (typeof options.scrollY === 'number' && options.scrollY > 0) {
+        window.scrollTo(0, options.scrollY);
+      }
+    } catch (err) {
+      renderError('渲染失败：' + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  function setTheme(isDark) {
+    var dark = document.getElementById('hljs-dark');
+    var light = document.getElementById('hljs-light');
+    if (dark) { dark.disabled = !isDark; }
+    if (light) { light.disabled = isDark; }
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+  }
+
+  window.ReaderApp = {
+    render: render,
+    setTheme: setTheme,
+    error: renderError
+  };
+
+  postNative({ type: 'ready' });
+})();

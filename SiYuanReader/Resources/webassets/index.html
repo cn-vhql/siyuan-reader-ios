@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover" />
+<title>SiYuan Reader</title>
+<link rel="stylesheet" href="vendor/katex.min.css" />
+<link rel="stylesheet" href="vendor/css/github.min.css" id="hljs-light" />
+<link rel="stylesheet" href="vendor/css/github-dark.min.css" id="hljs-dark" disabled />
+<link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <article id="root" class="content">
+    <div class="placeholder"><div class="spinner"></div><p>正在载入文档…</p></div>
+  </article>
+  <!-- 顺序有意义：markdown-it 提供 window.markdownit，katex/hljs 提供给 reader.js 使用。
+       mermaid 体积 3.3MB，由 reader.js 在首次遇到 mermaid 图时才动态插入，避免首屏拖慢。 -->
+  <script src="vendor/markdown-it.min.js"></script>
+  <script src="vendor/katex.min.js"></script>
+  <script src="vendor/highlight.min.js"></script>
+  <script src="reader.js"></script>
+</body>
+</html>

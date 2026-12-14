@@ -1,0 +1,54 @@
+name: SiYuanReader
+options:
+  bundleIdPrefix: com.siyuanreader
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_STRICT_CONCURRENCY: minimal
+
+targets:
+  SiYuanReader:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: SiYuanReader/App
+      - path: SiYuanReader/Model
+      - path: SiYuanReader/Net
+      - path: SiYuanReader/Views
+      - path: SiYuanReader/Resources/Assets.xcassets
+      # webassets 用「文件夹引用」打包，保留 index.html / reader.js / app.css / vendor 的层级。
+      # 若按 group 逐个加入，vendor/fonts、vendor/css 这类子目录会被拍平，
+      # KaTeX 字体与 highlight.js 主题都会失效。
+      - path: SiYuanReader/Resources/webassets
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.siyuanreader.app
+        INFOPLIST_FILE: SiYuanReader/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_EMIT_LOC_STRINGS: YES
+
+schemes:
+  SiYuanReader:
+    build:
+      targets:
+        SiYuanReader: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+    test:
+      config: Debug

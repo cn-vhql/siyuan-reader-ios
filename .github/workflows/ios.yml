@@ -1,0 +1,69 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "SiYuanReader/**"
+      - "project.yml"
+      - "scripts/**"
+      - ".github/workflows/ios.yml"
+
+jobs:
+  build:
+    name: Build unsigned ipa
+    runs-on: macos-14
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sw_vers
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project SiYuanReader.xcodeproj \
+            -scheme SiYuanReader \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            -archivePath build/SiYuanReader.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            archive
+
+      - name: Package ipa
+        run: |
+          set -euo pipefail
+          APP="build/SiYuanReader.xcarchive/Products/Applications/SiYuanReader.app"
+          test -d "$APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry SiYuanReader.ipa Payload
+          ls -lh SiYuanReader.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            SiYuanReader.xcarchive/Products/Applications/SiYuanReader.app/Info.plist || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SiYuanReader-unsigned-ipa
+          path: build/SiYuanReader.ipa
+          retention-days: 30
+          if-no-files-found: error

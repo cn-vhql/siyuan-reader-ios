@@ -1,0 +1,13 @@
+{
+  "name": "siyuan-reader-ios-tools",
+  "private": true,
+  "version": "1.0.0",
+  "description": "SiYuan Reader iOS 的开发辅助脚本（渲染回归测试、vendor 资源核对）",
+  "scripts": {
+    "verify:render": "node tools/verify-render.js",
+    "verify:langs": "node tools/verify-langs.js"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.0"
+  }
+}
