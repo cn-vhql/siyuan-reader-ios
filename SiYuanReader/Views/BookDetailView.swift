@@ -21,29 +21,30 @@ struct BookDetailView: View {
 
   private var node: ShelfNode? { store.node(for: book.id) }
 
-  /// 本书的阅读顺序（容器不占位，见 `ShelfNode.toc()`）。
-  /// 扉页的三处逻辑都从这里取，否则「开始阅读」会打开容器空白页、
-  /// 「读至第 N 章」的 N 会把容器也数进去。
-  private var toc: [(node: ShelfNode, depth: Int)] { node?.toc() ?? [] }
+  /// 本书目录（卷占行不编号，见 `ShelfNode.toc()`）。
+  private var toc: [ShelfNode.TocItem] { node?.toc() ?? [] }
 
-  /// 第一个可读的节点。以前是 `flatten().first { $0.id != book.id }`，
-  /// 第一个子级若是容器就会打开一个空白页。
-  private var firstChapter: ShelfNode? { toc.first?.node }
+  /// 只含可读章节的目录，用于「第一篇」「第 N 章」。
+  private var readable: [ShelfNode.TocItem] { toc.filter { !$0.isVolume } }
+
+  /// 第一个可读的章节。以前是 `flatten().first { $0.id != book.id }`，
+  /// 第一个子级若是卷就会打开一个空白页。
+  private var firstChapter: ShelfNode? { readable.first?.node }
 
   /// 上次读到的那一章
   private var lastChapter: ShelfNode? {
     guard let docId = progress.mostRecentDocId,
-          let hit = toc.first(where: { $0.node.id == docId })
+          let hit = readable.first(where: { $0.node.id == docId })
     else { return nil }
     return hit.node
   }
 
-  /// 在阅读顺序里的位置（1-based，容器不计入）。
+  /// 在阅读顺序里的位置（1-based，卷不计入）。
   private var chapterIndex: Int? {
     guard let lastChapter,
-          let index = toc.firstIndex(where: { $0.node.id == lastChapter.id })
+          let hit = readable.first(where: { $0.node.id == lastChapter.id })
     else { return nil }
-    return index + 1
+    return hit.number
   }
 
   var body: some View {
@@ -193,9 +194,8 @@ struct BookDetailView: View {
             .font(Typo.cardTitle)
             .foregroundColor(Palette.textPrimary)
           Spacer()
-          // 计数用「篇」而不是「章」：有卷的书，卷不是一章，
-          // 写「N 章」会和下面的编号对不上。
-          Text("\(entries.count) 篇")
+          // 计数只数可读章节：卷不是一章，算进去会和下面的编号对不上。
+          Text("\(readable.count) 篇")
             .font(Typo.caption)
             .foregroundColor(Palette.textTertiary)
         }
@@ -203,20 +203,26 @@ struct BookDetailView: View {
         .padding(.bottom, 12)
 
         VStack(spacing: 0) {
-          ForEach(Array(entries.enumerated()), id: \.element.node.id) { index, entry in
-            Button {
-              route = .reader(docId: entry.node.id, title: entry.node.title)
-            } label: {
-              // 编号 = 阅读顺序的下标，与「读至第 N 章」同一个来源，
-              // 所以点第 3 行进去，扉页上写的就一定是「第 3 章」。
-              ChapterRow(
-                index: index + 1,
-                node: entry.node,
-                showsArrow: true,
-                depth: entry.depth
-              )
+          ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            if entry.isVolume {
+              // 卷行：不编号、不可点（点进去只有一串书名链接）。
+              // 它存在的意义是让「这一块内容」在目录里可见。
+              VolumeRow(node: entry.node, depth: entry.depth)
+            } else {
+              Button {
+                route = .reader(docId: entry.node.id, title: entry.node.title)
+              } label: {
+                // 编号来自 `toc()`，与「读至第 N 章」同一个来源，
+                // 所以点第 3 行进去，扉页上写的就一定是「第 3 章」。
+                ChapterRow(
+                  index: entry.number ?? 0,
+                  node: entry.node,
+                  showsArrow: true,
+                  depth: entry.depth
+                )
+              }
+              .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             if index < entries.count - 1 {
               Rectangle()
@@ -296,5 +302,48 @@ struct ChapterRow: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 13)
     .contentShape(Rectangle())
+  }
+}
+
+// MARK: - 卷行
+
+/// 目录里的「卷」：一个只有子文档、自己没有正文的文档。
+///
+/// 它**不是一章**——不编号、不可点（点进去只有一串书名链接）。
+/// 但必须占一行：之前 `toc()` 把容器整个跳过，空卷就从目录里彻底消失，
+/// 用户只会觉得「这里少了一块」。
+///
+/// 视觉上刻意比章节弱：字号小 2pt、不用正文色、左侧一条竖线表示
+/// 「下面这些是它的」。
+struct VolumeRow: View {
+  let node: ShelfNode
+  var depth = 0
+
+  var body: some View {
+    HStack(spacing: 10) {
+      // 与 `ChapterRow` 的编号列等宽对齐：卷没有编号，但缩进位置
+      // 要和章节的标题起点对齐，否则视觉上会错开一格。
+      Spacer()
+        .frame(width: 24 + CGFloat(min(depth, 2)) * 14)
+
+      Text(node.title)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundColor(Palette.textSecondary)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+
+      Spacer(minLength: 6)
+
+      if node.descendantCount > 0 {
+        Text("\(node.descendantCount) 篇")
+          .font(.system(size: 11))
+          .foregroundColor(Palette.textTertiary)
+      }
+    }
+    .padding(.horizontal, 14)
+    .padding(.top, 16)
+    .padding(.bottom, 6)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(Palette.canvas.opacity(0.5))
   }
 }

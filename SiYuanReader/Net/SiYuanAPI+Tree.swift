@@ -18,10 +18,23 @@ extension SiYuanAPI {
   /// **容器文档**（只是子文档的集合，自身没有正文）与真正的文稿。
   /// 全库实测 36/617 篇是容器，点进去只能看到一串书名链接，
   /// 这正是「目录里显示 n 篇，点进去没有」的来源。
+  /// `sample` 是**正文采样**：「为你推荐」的按内容相似度排序需要它
+  /// （见 `RecommendationEngine`）。只取前几段（标题优先），
+  /// 不是全文——全库 617 篇采样后只有约 200KB、单次查询 0.15s，
+  /// 拉全文则是几 MB 且要十几秒。
   private static let docColumns = """
   b.id, b.box, b.path, b.hpath, b.content, b.ial, b.sort, b.created, b.updated,
   (select count(*) from blocks c
-   where c.root_id = b.id and c.type not in ('d', 'l', 's') and length(c.content) > 0) as own
+   where c.root_id = b.id and c.type not in ('d', 'l', 's') and length(c.content) > 0) as own,
+  (select coalesce(max(length(c.content)), 0) from blocks c
+   where c.root_id = b.id and c.type = 'p') as maxp,
+  (select coalesce(sum(length(c.content)), 0) from blocks c
+   where c.root_id = b.id) as total,
+  (select group_concat(substr(c.content, 1, 60), ' ')
+   from (select content from blocks
+         where root_id = b.id and type in ('h', 'p', 'l', 't') and length(content) > 6
+         order by case when type = 'h' then 0 else 1 end, sort
+         limit 5) c) as sample
   """
 
   /// 拉取整个笔记本的文档树（扁平结果，由 `ShelfStore.buildTree` 组装）。
@@ -39,21 +52,18 @@ extension SiYuanAPI {
     limit -1
     """
     let rows = try await runReadOnlySQL(sql)
-    return rows.compactMap(Self.decodeShelfRow)
-  }
-
-  /// 单个文档的元信息（扉页 / 书架直达用）
-  func fetchDocMeta(docId: String) async throws -> ShelfRow? {
-    let escaped = Self.sqlEscape(docId)
-    let rows = try await runReadOnlySQL(
-      """
-      select \(Self.docColumns)
-      from blocks b
-      where b.type = 'd' and b.id = '\(escaped)'
-      limit 1
-      """
-    )
-    return rows.first.flatMap(Self.decodeShelfRow)
+    let decoded = rows.compactMap(Self.decodeShelfRow)
+    // 子文档数在**本地**聚合，不发给内核算。
+    //
+    // 关联子查询（`c.path like substr(b.path,1,…) || '/%'`）会把整条
+    // 617 行的查询从 0.08s 拖到 **16.8s**——没有可用索引，等于 617×617 次全表扫描。
+    // 而这里只有 617 条路径、每条按最后一个 `/` 切一刀，< 1ms。
+    var childCounts: [String: Int] = [:]
+    for row in decoded {
+      guard let parent = row.parentKey else { continue }
+      childCounts[parent, default: 0] += 1
+    }
+    return decoded.map { $0.withSubtreeDocCount(childCounts[$0.key] ?? 0) }
   }
 
   /// 全库最近创建的文档（「为你推荐」的「新」来源）
@@ -100,7 +110,11 @@ extension SiYuanAPI {
       sort: intValue(raw["sort"]),
       created: raw["created"] as? String,
       updated: raw["updated"] as? String,
-      ownBlockCount: intValue(raw["own"]) ?? 0
+      ownBlockCount: intValue(raw["own"]) ?? 0,
+      sample: raw["sample"] as? String ?? "",
+      totalTextLength: intValue(raw["total"]) ?? 0,
+      maxParagraphLength: intValue(raw["maxp"]) ?? 0,
+      childDocCount: intValue(raw["kids"]) ?? 0
     )
   }
 

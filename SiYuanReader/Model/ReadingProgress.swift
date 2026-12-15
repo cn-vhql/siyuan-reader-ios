@@ -192,6 +192,18 @@ final class ReadingProgress: ObservableObject {
     defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]
   }
 
+  /// 打开过的全部文档 id。
+  ///
+  /// 「为你推荐」用它给**已读**的文档降权：推荐位要回答的是
+  /// 「接下来读什么」，不是「再读一遍什么」。
+  ///
+  /// 这里用「打开过」而不是「读完」：`docProgress`（滚动百分比）
+  /// 从来没有被写入过——阅读页只记录打开时间。与其假装有精确进度，
+  /// 不如就用这个真实存在的信号。
+  func readDocIds() -> [String] {
+    Array(openedTimestamps().keys)
+  }
+
   /// 最近打开的一个文档 id（「继续阅读」）
   var mostRecentDocId: String? {
     let map = defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]

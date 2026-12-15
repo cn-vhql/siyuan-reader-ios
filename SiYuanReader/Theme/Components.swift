@@ -168,11 +168,18 @@ struct WeekDots: View {
 struct WideButton: View {
   let title: String
   let trailingText: String?
+  let centered: Bool
   let action: () -> Void
 
-  init(_ title: String, trailingText: String? = nil, action: @escaping () -> Void) {
+  init(
+    _ title: String,
+    trailingText: String? = nil,
+    centered: Bool = false,
+    action: @escaping () -> Void
+  ) {
     self.title = title
     self.trailingText = trailingText
+    self.centered = centered
     self.action = action
   }
 
@@ -181,15 +188,16 @@ struct WideButton: View {
       HStack(spacing: 6) {
         Text(title)
           .font(.system(size: 15))
-          .foregroundColor(Palette.textSecondary)
+          .foregroundColor(centered ? Palette.textPrimary : Palette.textSecondary)
         if let trailingText {
           Text(trailingText)
             .font(.system(size: 13))
             .foregroundColor(Palette.textTertiary)
         }
-        Spacer(minLength: 0)
+        if !centered { Spacer(minLength: 0) }
       }
       .padding(.horizontal, 16)
+      .frame(maxWidth: .infinity)
       .frame(height: Metric.wideButtonHeight)
       .background(Palette.controlFill, in: RoundedRectangle(cornerRadius: Metric.buttonRadius, style: .continuous))
     }
@@ -587,5 +595,59 @@ struct BookCell: View {
     case .single:
       return book.subtitle
     }
+  }
+}
+
+// MARK: - 推荐文档卡
+
+/// 「为你推荐」里的一张卡：**一篇文档**，不是一本书。
+///
+/// 与 `BookCell` 的区别不是偷懒的复用，而是两者回答的问题不同：
+///
+/// - `BookCell` 是书架格子里的一格，点进去是**扉页**（然后还要再选一章）。
+/// - `RecommendedDocCell` 是推荐位里的一格，点进去**直接是正文**——
+///   因为推荐的对象就是「接下来读这一篇」。
+///
+/// 所以它不画封面（封面在用户心里等于「一本书」，等于「还要再点一次」），
+/// 改成一张带来源路线的纸片：标题 + 出处 + 推荐理由。
+struct RecommendedDocCell: View {
+  let book: Book
+  /// 一行推荐理由，来自 `RecommendationEngine`（与排序同源）
+  let reason: String
+  /// 出处：笔记本名 → 上级目录
+  let source: String
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(book.title)
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundColor(Palette.textPrimary)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+
+      Text(source)
+        .font(.system(size: 11))
+        .foregroundColor(Palette.textTertiary)
+        .lineLimit(1)
+        .truncationMode(.head)
+
+      Spacer(minLength: 0)
+
+      Text(reason)
+        .font(.system(size: 11))
+        .foregroundColor(Palette.accent.opacity(0.9))
+        .lineLimit(1)
+    }
+    .padding(10)
+    .frame(width: Metric.recommendCardWidth, height: Metric.recommendCardHeight, alignment: .topLeading)
+    .background(
+      Palette.surface,
+      in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
+        .stroke(Palette.hairline, lineWidth: 1)
+    )
   }
 }

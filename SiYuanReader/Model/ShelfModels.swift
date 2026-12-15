@@ -77,7 +77,27 @@ final class ShelfNode: Identifiable {
     return out
   }
 
-  /// 目录（即阅读顺序）：本书下所有**可读文档**，按先序遍历，容器不占位。
+  /// 目录项：一章正文，或者一个「卷」（容器文档）。
+  ///
+  /// ## 为什么卷也要占一行
+  ///
+  /// 之前 `toc()` 把容器整个跳过，只留它的子节点。结果是**卷本身从目录里消失了**——
+  /// 一个空卷（有子文档但子文档都没写内容，或者卷下面还没建文档）在目录里
+  /// 一行都不出现，用户只会觉得「这里少了一块」。
+  ///
+  /// 卷现在是一行**不编号**的标题行：它不占「第 N 章」的号，
+  /// 但它在目录里可见，并且它的子章节缩进在它下面。
+  struct TocItem: Identifiable {
+    let node: ShelfNode
+    let depth: Int
+    /// 阅读顺序的序号（1-based）。卷为 nil——卷不是一章。
+    let number: Int?
+
+    var id: String { node.id }
+    var isVolume: Bool { number == nil }
+  }
+
+  /// 目录 = 阅读顺序：先序遍历，卷占一行但不编号。
   ///
   /// 为什么需要一个单独的方法：扉页目录要编号、「读至第 N 章」、「从第一章开始」
   /// 要取第一个可读节点。这三处以前各自在 `flatten()` 上做过滤，于是踩了同一个坑：
@@ -87,33 +107,40 @@ final class ShelfNode: Identifiable {
   /// - `chapterIndex` = `flatten()` 的下标，而 `flatten()` **包含容器**，
   ///   于是第一版真实章节显示成「第 2 章」。
   ///
-  /// 现在只有一个定义：**容器不算一章**。所以「第 N 章」里的 N
+  /// 现在只有一个定义：**卷不算一章**。所以「第 N 章」里的 N
   /// 是用户数得出来的那个数（可读文档的序号），不是树里的位置。
   ///
   /// - 根（书自己）不进目录。
-  /// - 无正文、无子文档的空文档跳过：否则编号会在它那里凭空断一号。
-  /// - 每项带 `depth`：容器不占行，但它的子节点缩进一级，
-  ///   于是「卷 → 节」的形状仍然保留，不需要多一次展开。
-  func toc() -> [(node: ShelfNode, depth: Int)] {
-    toc(startingAt: 0)
-  }
-
-  private func toc(startingAt depth: Int) -> [(node: ShelfNode, depth: Int)] {
-    var out: [(node: ShelfNode, depth: Int)] = []
-
-    for child in children {
-      // 空的叶子直接跳过；容器和正常文档都要看。
-      if !child.isContainer && !child.hasOwnContent && !child.hasChildren { continue }
-
-      if !child.isContainer {
-        out.append((node: child, depth: depth))
-      }
-      // 子节点永远比父节点深一级。容器自己不占行，
-      // 所以它的子节点正好落在容器「本来该在」的那一级上。
-      out.append(contentsOf: child.toc(startingAt: depth + 1))
-    }
+  /// - 无正文、无子文档的空叶子跳过：点进去是空白页，编号也会凭空断一号。
+  /// - 卷即使没有可读子节点也保留一行，否则用户会以为这块内容丢了。
+  func toc() -> [TocItem] {
+    var out: [TocItem] = []
+    var counter = 0
+    appendToc(into: &out, counter: &counter, depth: 0)
     return out
   }
+
+  private func appendToc(into out: inout [TocItem], counter: inout Int, depth: Int) {
+    for child in children {
+      if child.isContainer {
+        // 卷：占一行，不编号。没有可读子节点时也留着——
+        // 直接消失会让用户以为这里的结构坏了。
+        out.append(TocItem(node: child, depth: depth, number: nil))
+        child.appendToc(into: &out, counter: &counter, depth: depth + 1)
+        continue
+      }
+
+      // 空叶子（没正文也没子文档）不占位
+      if !child.hasOwnContent { continue }
+
+      counter += 1
+      out.append(TocItem(node: child, depth: depth, number: counter))
+      child.appendToc(into: &out, counter: &counter, depth: depth + 1)
+    }
+  }
+
+  /// 只包含可读章节（剔除卷行），用于「第一篇」「第 N 章」「下一篇」。
+  func readableToc() -> [TocItem] { toc().filter { $0.number != nil } }
 }
 
 // MARK: - SQL 行
@@ -131,6 +158,38 @@ struct ShelfRow: Decodable {
   let updated: String?
   /// 自身有内容的非文档块数量（见 `SiYuanAPI.docColumns` 的 `own` 子查询）
   let ownBlockCount: Int
+  /// 正文采样（标题 + 前几段），供「为你推荐」做内容相似度计算。
+  /// 空字符串 = 自身没有正文（容器 / 归档夹），这类文档不应被推荐。
+  let sample: String
+
+  /// 全文字符数（所有后代块 content 之和）
+  let totalTextLength: Int
+  /// 最长一个段落的字符数
+  let maxParagraphLength: Int
+  /// 子文档数（由 `ShelfStore` 在本地按 `parentKey` 聚合后回填，
+  /// 见 `SiYuanAPI.fetchDocTree` 的注释：不做成 SQL 关联子查询）
+  var childDocCount: Int = 0
+
+  /// 这篇文档是「目录页」吗——即它本身没什么可读正文，只是一个索引。
+  ///
+  /// 「为你推荐」必须排除这类文档：推荐一篇目录，点进去只有一串书名链接，
+  /// 与「推荐一本书然后让用户再选」是同一个毛病。
+  ///
+  /// 判定用两个**实测出来**的信号（全库 617 篇的统计见 docs/DESIGN.md §14）：
+  ///
+  /// - `childDocCount > 0`：有子文档。这类文档在书架上本来就是「书」，
+  ///   推荐位要推的是书里的一篇，不是书本身（98/617）。
+  /// - `maxParagraphLength < 80` 且正文有量：整篇没有一段超过 80 字，
+  ///   说明它是标题/链接的堆叠，不是文章（73/617 个叶子符合）。
+  ///
+  /// 剩下的 437 个叶子才是真正的可读文章。
+  var isIndexDocument: Bool {
+    if childDocCount > 0 { return true }
+    // 几乎空的文档（daily note 里的空日期页）也不推
+    if totalTextLength < 100 { return true }
+    // 没有一段超过 80 字 = 列表/目录，不是文章
+    return maxParagraphLength < 80
+  }
 
   var title: String {
     let trimmed = (content ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -177,6 +236,23 @@ struct ShelfRow: Decodable {
 
   /// `/金融/货币金融学` （无前导斜杠、无后缀）
   var key: String { pathComponents.joined(separator: "/") }
+
+  /// 父文档的 key（顶层文档为 nil）。
+  ///
+  /// 用它数子文档：`path` 的最后一段去掉就得到父路径。本地一次遍历即可，
+  /// 不需要在 SQL 里做前缀匹配（那会把查询拖慢 200 倍）。
+  var parentKey: String? {
+    let parts = pathComponents
+    guard parts.count > 1 else { return nil }
+    return parts.dropLast().joined(separator: "/")
+  }
+
+  /// 回填子文档数（本机聚合，见 `SiYuanAPI.fetchDocTree`）。
+  func withSubtreeDocCount(_ count: Int) -> ShelfRow {
+    var copy = self
+    copy.childDocCount = count
+    return copy
+  }
 
   var depth: Int { pathComponents.count }
 }
@@ -257,8 +333,13 @@ struct ShelfSection: Identifiable {
 struct RecommendItem: Identifiable, Hashable {
   let book: Book
   let reason: String
+  /// 被推荐的**文档** id。等于 `book.id`（推荐项一律包装成单篇），
+  /// 单独留一个字段是为了让「推荐的是哪一篇」在类型上显式可见。
+  let docId: String
+  /// 引擎算出的分数，仅用于调试与稳定排序
+  let score: Double
 
-  var id: String { book.id }
+  var id: String { docId }
 }
 
 struct ShelfRecommendation: Identifiable {
@@ -291,6 +372,15 @@ final class ShelfStore: ObservableObject {
   private(set) var trees: [String: [ShelfNode]] = [:]
   private var loaded = false
 
+  /// 全库文档行快照（含正文采样），供「为你推荐」按内容排序。
+  ///
+  /// 不复用 `trees`：树是**顶层**结构，而推荐要的是每一篇可读文档。
+  /// 一份扁平数组比反复遍历所有子树便宜，且推荐算法需要 `sample`
+  /// 这种只在这里存的字段。
+  private var documents: [ShelfRow] = []
+  /// notebookId → 笔记本名（推荐卡片要显示来源）
+  private var notebookNames: [String: String] = [:]
+
   /// 推荐候选池（每次加载重算，换一批只在这批里轮转，不再发请求）
   private var recommendPool: [RecommendItem] = []
   private var recommendBatches: [[RecommendItem]] = []
@@ -308,6 +398,8 @@ final class ShelfStore: ObservableObject {
 
     var newTrees: [String: [ShelfNode]] = [:]
     var newSections: [ShelfSection] = []
+    var newDocuments: [ShelfRow] = []
+    var newNames: [String: String] = [:]
     var firstError: String?
 
     for notebook in notebooks {
@@ -315,6 +407,8 @@ final class ShelfStore: ObservableObject {
         let rows = try await api.fetchDocTree(notebookId: notebook.id)
         let roots = Self.buildTree(rows: rows, notebookId: notebook.id)
         newTrees[notebook.id] = roots
+        newDocuments.append(contentsOf: rows)
+        newNames[notebook.id] = notebook.name
 
         let all = roots.map { node in
           Book(
@@ -350,6 +444,8 @@ final class ShelfStore: ObservableObject {
 
     trees = newTrees
     sections = newSections
+    documents = newDocuments
+    notebookNames = newNames
     errorText = firstError
     if !newSections.isEmpty { loaded = true }
 
@@ -367,6 +463,8 @@ final class ShelfStore: ObservableObject {
   func reset() {
     trees = [:]
     sections = []
+    documents = []
+    notebookNames = [:]
     recommendation = nil
     recommendPool = []
     recommendBatches = []
@@ -445,117 +543,86 @@ final class ShelfStore: ObservableObject {
     recommendation = ShelfRecommendation(items: recommendBatches[recommendCursor], index: recommendCursor)
   }
 
-  /// 重算推荐池。
+  /// 重算推荐池（按内容相似度，见 `RecommendationEngine`）。
   ///
-  /// 排序依据（权重从高到低）：
-  /// 1. **最近打开过**——`ReadingProgress.lastOpened` 里有时间戳的，按时间近远加成
-  /// 2. **最近创建**——`blocks.created` 是 14 位时间串，可直接字符串比较
-  /// 3. 有封面的优先（观感），纯散篇略降权（推荐里用户更想要"一本书"）
+  /// 与上一版的区别，也是这次改动的**全部理由**：
   ///
-  /// 不做真正的协同过滤：本地只有一个用户，没有群体数据。
-  /// 能做到的是「把你最近碰过/刚建的东西往前放」，这已经覆盖了推荐的实际价值。
+  /// | | 上一版 | 这一版 |
+  /// |---|---|---|
+  /// | 推荐对象 | 书（顶层文档） | **文档**（可直接阅读的那一篇） |
+  /// | 依据 | 只按时间戳 | **正文内容的相似度** + 时间加成 |
+  /// | 候选池 | 书架顶层的书 + 散篇 | 全库所有**有正文**的文档 |
+  /// | 目录文档 | 会被推出来（点进去空白） | 在 SQL 层用 `own > 0` 排除 |
   ///
-  /// 候选池覆盖**书 + 散篇**：只有书的话，几乎全是单篇的笔记本（如「便签」）
-  /// 会一条推荐都推不出来，而那里恰恰是「最近新建」最集中的地方。
+  /// 候选池从「顶层」改成「全库」是必要的：只推顶层的话，一本 46 篇的书
+  /// 只能贡献 1 个候选，而读者真正要读的是书里某一篇。
   private func rebuildRecommendations(api: SiYuanAPI) {
-    // 同一个文档可能同时出现在 books 与 looseDocs 里吗？不会，分类互斥；
-    // 但跨笔记本的顶层标题可能重名，所以用 id 去重。
-    var seen = Set<String>()
-    var candidates: [Book] = []
-    for section in sections {
-      for book in section.books + section.looseDocs where !seen.contains(book.id) {
-        seen.insert(book.id)
-        candidates.append(book)
+    // 候选：全库所有**真正可读**的文档。
+    //
+    // 两道过滤缺一不可：
+    // ① `own > 0 && sample 非空` —— 自身没有正文的（容器、空归档页）不推；
+    // ② `!isIndexDocument` —— 有正文但只是目录的也不推。实测「/产品」这篇
+    //    有 77 个块、以「📄 项目沟通管理」这样的一行行链接为主体，
+    //    内容相似度算出来很高（它把子文档标题全抄了一遍），
+    //    于是一度排在「与你读过的『审批流』相关」第一位——推一篇目录毫无意义。
+    let docs: [RecommendationEngine.Doc] = documents
+      .filter { $0.ownBlockCount > 0 && !$0.sample.isEmpty && !$0.isIndexDocument }
+      .map { row in
+        RecommendationEngine.Doc(
+          id: row.id,
+          title: row.title,
+          notebookId: row.box,
+          notebookName: notebookNames[row.box] ?? "",
+          sample: row.sample,
+          created: row.created,
+          updated: row.updated
+        )
       }
-    }
-    guard !candidates.isEmpty else {
+
+    guard !docs.isEmpty else {
       recommendPool = []
       recommendBatches = []
       recommendation = nil
       return
     }
 
-    let opened = ReadingProgress.shared.openedTimestamps()
-    let now = Date().timeIntervalSince1970
+    let progress = ReadingProgress.shared
+    // 种子必须**在候选池内**：`openedTimestamps()` 记的是「打开过的文档」，
+    // 其中可以有被过滤掉的目录页（用户确实点开过 `/产品` 这种索引页）。
+    // 拿索引页当种子等于用一堆书名去算画像，会把推荐带偏；
+    // 这里直接丢掉不在候选池里的 id，画像就只由真正的文章构成。
+    let candidateIds = Set(docs.map(\.id))
+    let opened = progress.openedTimestamps().filter { candidateIds.contains($0.key) }
+    // 读过 = 有进度记录的。推荐位是「接下来读什么」，读过的要降权。
+    let read = Set(progress.readDocIds()).intersection(candidateIds)
 
-    struct Scored {
-      let item: RecommendItem
-      let score: Double
-      let tieBreak: String
-    }
+    let engine = RecommendationEngine()
+    let items = engine.recommend(
+      RecommendationEngine.Input(
+        docs: docs,
+        openedAt: opened,
+        readDocIds: read,
+        now: Date().timeIntervalSince1970
+      )
+    )
 
-    // 收集全库文档的最近打开关系：一本书的任一章节被打开，整本书算「碰过」
-    var bookOpenedAt: [String: Double] = [:]
-    for (docId, stamp) in opened {
-      guard let bookId = bookId(forDocId: docId) ?? (node(for: docId)?.id) else { continue }
-      let current = bookOpenedAt[bookId] ?? 0
-      if stamp > current { bookOpenedAt[bookId] = stamp }
-    }
-
-    let scored: [Scored] = candidates.map { book in
-      var score = 0.0
-      // 理由字符串与分数同源：取贡献最大的那一条，不另算一套
-      var reasons: [(weight: Double, text: String)] = []
-
-      // ① 最近打开：24h 内 +60，逐日衰减，30 天后归零
-      if let stamp = bookOpenedAt[book.id] {
-        let days = max((now - stamp) / 86_400, 0)
-        let weight = max(60 - days * 2, 0)
-        score += weight
-        let dayText = days < 1 ? "今天读过" : "\(Int(days)) 天前读过"
-        reasons.append((weight, dayText))
-      }
-
-      // ② 最近创建：14 位时间串 `20261214072600`，转成 epoch 量级后按天衰减
-      if let created = book.created, let epoch = DocDateFormat.epoch(created) {
-        let days = max((now - epoch) / 86_400, 0)
-        let weight = max(40 - days * 0.5, 0)
-        score += weight
-        if days < 1 {
-          reasons.append((weight, "今天新建"))
-        } else if days < 30 {
-          reasons.append((weight, "\(Int(days)) 天前新建"))
-        } else if let text = DocDateFormat.relative(created) {
-          reasons.append((weight * 0.5, "创建于 \(text)"))
-        }
-      }
-
-      // ③ 最近更新：只在既没读过也没检查到新建时作为理由（避免三条信息堆一起）
-      if let updated = book.updated,
-         let epoch = DocDateFormat.epoch(updated),
-         reasons.isEmpty,
-         let text = DocDateFormat.relative(updated) {
-        let days = max((now - epoch) / 86_400, 0)
-        reasons.append((max(20 - days, 0), "\(text)更新"))
-      }
-
-      // ④ 有封面 / emoji 的略微优先：推荐位是"展示位"，观感差的往后排
-      if book.coverColors != nil || book.emoji != nil { score += 6 }
-
-      // ⑤ 纯散篇略降权（推荐里"一本书"比"一篇笔记"更值得展示）
-      if book.kind == .single { score -= 4 }
-
-      let best = reasons.max { $0.weight < $1.weight }?.text
-      let fallback = book.kind == .book ? "\(book.descendantCount) 篇的书" : "独立文稿"
-      return Scored(
-        item: RecommendItem(book: book, reason: best ?? fallback),
-        score: score,
-        tieBreak: book.id
+    // 映射回 `RecommendItem`（视图层不需要知道引擎的内部类型）。
+    // `compactMap`：文档可能不在树里（比如刚被删/刚移动，而书架缓存还没刷新），
+    // 那种项直接丢掉，不要造一个没有标题的卡片。
+    let ordered: [RecommendItem] = items.compactMap { item in
+      guard let book = bookForDocument(id: item.doc.id) else { return nil }
+      return RecommendItem(
+        book: book,
+        reason: item.reason,
+        docId: item.doc.id,
+        score: item.score
       )
     }
 
-    // 先按分数降序，同分按 id 保证稳定（否则每次进首页顺序都在变）
-    let ordered = scored.sorted { lhs, rhs in
-      if lhs.score == rhs.score {
-        return lhs.tieBreak < rhs.tieBreak
-      }
-      return lhs.score > rhs.score
-    }.map(\.item)
-
     recommendPool = ordered
 
-    // 切成若干批，每批 6 条。最后一批不足 6 条时用前面的补齐，
-    // 避免出现"换一批"后只剩 2 个卡片的情况。
+    // 切成若干批，每批 6 条。最后一批不足时用前面的补齐，
+    // 避免「换一批」之后只剩 2 个卡片。
     var batches: [[RecommendItem]] = []
     var index = 0
     while index < ordered.count {
@@ -578,6 +645,28 @@ final class ShelfStore: ObservableObject {
       : ShelfRecommendation(items: batches[0], index: 0)
   }
 
+  /// 文档 id → 可打开的书卡壳。
+  ///
+  /// 推荐项是**文档**，但 push 需要 `Book`（扉页/正文都从它取标题与形态）。
+  /// 这里不用 `Book.kind` 的语义（书/散篇），只借这个壳：`chapterCount`
+  /// 决定点进去是扉页还是直接正文——推荐的目标是「读这一篇」，
+  /// 所以只要它自己有正文，就应该直接进正文。
+  private func bookForDocument(id: String) -> Book? {
+    guard let node = node(for: id) else { return nil }
+    return Book(
+      id: node.id,
+      title: node.title,
+      notebookId: node.notebookId,
+      notebookName: notebookNames[node.notebookId] ?? "",
+      // 关键：推荐项一律当作单篇，点进去直接读正文。
+      chapterCount: 0,
+      descendantCount: node.descendantCount,
+      emoji: node.emoji,
+      coverColors: node.coverColors,
+      created: node.created,
+      updated: node.updated
+    )
+  }
   // MARK: - 建树
 
   /// 由扁平的 SQL 结果重建树。

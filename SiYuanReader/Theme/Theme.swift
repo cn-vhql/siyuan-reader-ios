@@ -91,6 +91,22 @@ enum Metric {
   static func coverWidth(in totalWidth: CGFloat) -> CGFloat {
     (totalWidth - gridMargin * 2 - gridSpacing * 2) / 3
   }
+
+  /// 「为你推荐」横滑卡的尺寸。
+  ///
+  /// 宽 190pt 是「一屏露两张半」的解：390 屏宽下，卡片区左右各让 14pt
+  /// （推荐区本身是一张内缩的卡），剩 362pt，190×2 + 12 间距 = 392 > 362，
+  /// 于是第三张会露出约 40pt 的边缘——正好够暗示「这里可以滑」，
+  /// 又不会把前两张挤窄（横滑区的老规矩：必须露出半张，否则用户不知道能滑）。
+  static let recommendCardWidth: CGFloat = 190
+  static let recommendCardHeight: CGFloat = 96
+  static let recommendCardSpacing: CGFloat = 12
+
+  /// 书架分区横滑时，卡片（封面）的宽度。
+  ///
+  /// 比 3 列网格里的 103pt 宽一点：横滑区一屏只该看到 3 张多一点，
+  /// 太窄会变成「一长排小图」，反而比网格更难扫。
+  static let shelfStripCoverWidth: CGFloat = 108
 }
 
 // MARK: - 字阶

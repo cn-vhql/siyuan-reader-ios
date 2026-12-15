@@ -30,7 +30,10 @@ struct ChapterListView: View {
   /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
   @State private var route: ReaderEntry?
 
-  private var entries: [(node: ShelfNode, depth: Int)] { root?.toc() ?? [] }
+  private var entries: [ShelfNode.TocItem] { root?.toc() ?? [] }
+
+  /// 只数可读章节，卷不计（理由同扉页目录）。
+  private var readableCount: Int { entries.filter { !$0.isVolume }.count }
 
   var body: some View {
     ZStack {
@@ -46,16 +49,23 @@ struct ChapterListView: View {
           .foregroundColor(Palette.textSecondary)
       } else {
         List {
-          ForEach(Array(entries.enumerated()), id: \.element.node.id) { index, entry in
-            Button {
-              route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
-            } label: {
-              row(index: index + 1, node: entry.node, depth: entry.depth)
-            }
-            .buttonStyle(.plain)
-            .listRowBackground(Palette.surface)
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            .listRowSeparatorTint(Palette.hairline)
+          ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            // 卷行不可点：点进去只有一串书名链接。它只需要在目录里可见。
+            let content = entry.isVolume
+              ? AnyView(volumeRow(entry.node, depth: entry.depth))
+              : AnyView(
+                  Button {
+                    route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
+                  } label: {
+                    row(number: entry.number ?? 0, node: entry.node, depth: entry.depth)
+                  }
+                  .buttonStyle(.plain)
+                )
+
+            content
+              .listRowBackground(entry.isVolume ? Palette.canvas : Palette.surface)
+              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+              .listRowSeparatorTint(entry.isVolume ? Color.clear : Palette.hairline)
           }
         }
         .listStyle(.plain)
@@ -79,9 +89,9 @@ struct ChapterListView: View {
   ///
   /// 编号是**阅读顺序的序号**（容器不计入），与扉页「读至第 N 章」同一个来源，
   /// 所以两处永远对得上。
-  private func row(index: Int, node: ShelfNode, depth: Int) -> some View {
+  private func row(number: Int, node: ShelfNode, depth: Int) -> some View {
     HStack(spacing: 12) {
-      Text("\(index)")
+      Text("\(number)")
         .font(.system(size: 13, weight: .medium))
         .foregroundColor(Palette.textTertiary)
         .monospacedDigit()
@@ -103,5 +113,31 @@ struct ChapterListView: View {
     .padding(.trailing, 16)
     .padding(.vertical, 14)
     .contentShape(Rectangle())
+  }
+
+  /// 卷行：不编号、不可点，只让「这一块」在目录里可见。
+  /// 视觉比章节弱一档（小字号、次要字色、左侧竖线）。
+  private func volumeRow(_ node: ShelfNode, depth: Int) -> some View {
+    HStack(spacing: 10) {
+      Spacer()
+        .frame(width: 30 + CGFloat(min(depth, 3)) * 14)
+
+      Text(node.title)
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundColor(Palette.textSecondary)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+
+      Spacer(minLength: 6)
+
+      if node.descendantCount > 0 {
+        Text("\(node.descendantCount) 篇")
+          .font(.system(size: 11))
+          .foregroundColor(Palette.textTertiary)
+      }
+    }
+    .padding(.trailing, 16)
+    .padding(.top, 18)
+    .padding(.bottom, 6)
   }
 }
