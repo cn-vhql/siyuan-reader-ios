@@ -9,6 +9,9 @@ struct SiYuanReaderApp: App {
     // AppState 是 @MainActor 类型，放在属性初始化器里会在 Swift 6 模式下报隔离错误；
     // 显式 init 中构造可确保调用点也在主 actor 上。
     _state = StateObject(wrappedValue: AppState())
+
+    // 这套画布是纯色（#F3F4F6 / #1B1C1E），不吃系统默认的半透明毛玻璃底。
+    BarAppearance.apply()
   }
 
   var body: some Scene {

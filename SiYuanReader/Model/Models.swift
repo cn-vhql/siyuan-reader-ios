@@ -22,62 +22,6 @@ struct Notebook: Decodable, Identifiable, Hashable {
   let sort: Int?
 }
 
-// MARK: - 目录树条目
-
-/// `/api/filetree/listDocsByPath` 返回的 files 元素。
-///
-/// 字段语义以内核源码 `kernel/model/file.go` 的 `newDocTreeFile` 为准：
-/// - `name` = `ial["title"]`，即**文档标题**，不是文件名；标题为空时是空串（配合 `titleEmpty`）。
-/// - `id` 由路径里的根块 ID 得出，比 ial 里的 id 可靠。
-/// - `hMtime` 是已格式化好的本地时间字符串（形如 `2026-01-01 10:00:00, 3 天前`）。
-struct DocFileEntry: Decodable, Identifiable, Hashable {
-  let id: String
-  let path: String
-  let name: String?
-  let subFileCount: Int?
-  let mtime: TimeInterval?
-  let hMtime: String?
-  let titleEmpty: Bool?
-  let icon: String?
-
-  /// 展示用标题：优先 `ial["title"]`，为空时回退到文件名去 `.sy` 后缀。
-  /// （思源允许新建空标题文档，此时 `name` 是空串，直接用会让整行空白。）
-  var title: String {
-    let fromIAL = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !fromIAL.isEmpty { return fromIAL }
-    let file = (path as NSString).lastPathComponent
-    let stem = file.hasSuffix(".sy") ? String(file.dropLast(3)) : file
-    return stem.isEmpty ? "未命名文档" : stem
-  }
-
-  var hasChildren: Bool { (subFileCount ?? 0) > 0 }
-}
-
-// MARK: - 目录树节点
-
-/// 目录树节点。展开状态与子节点由 `DocTreeStore` 统一管理，
-/// 所以这里是普通引用类型（方便在扁平化后仍能改原对象），不承担 UI 刷新。
-final class DocNode: Identifiable {
-  let id: String
-  let path: String
-  let title: String
-  let notebookId: String
-  let hasChildren: Bool
-  let updatedLabel: String?
-
-  var expanded = false
-  var children: [DocNode] = []
-
-  init(entry: DocFileEntry, notebookId: String) {
-    self.id = entry.id
-    self.path = entry.path
-    self.title = entry.title
-    self.notebookId = notebookId
-    self.hasChildren = entry.hasChildren
-    self.updatedLabel = entry.hMtime
-  }
-}
-
 // MARK: - 搜索结果
 
 struct SearchBlock: Decodable, Identifiable, Hashable {

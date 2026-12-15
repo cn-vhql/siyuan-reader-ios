@@ -1,13 +1,24 @@
 import SwiftUI
 import UIKit
 
-/// 单篇文档的阅读页。
-///
-/// 正文由 WKWebView 渲染（markdown-it + KaTeX + Mermaid + highlight.js），
-/// 原生侧只负责取数据、处理链接跳转与错误提示。
-///
-/// 文档内的思源引用（`siyuan://blocks/<id>`）**不叠加导航栈**，而是就地替换正文，
-/// 并维护一个阅读历史栈，从右上角菜单可回退。这样长文章连续跳转不会堆爆导航栈。
+/// 阅读页的入口参数。
+struct ReaderEntry: Hashable, Identifiable {
+  let docId: String
+  let title: String
+
+  var id: String { docId }
+
+  init(docId: String, title: String) {
+    self.docId = docId
+    self.title = title
+  }
+
+  init(node: ShelfNode) {
+    self.docId = node.id
+    self.title = node.title
+  }
+}
+
 @MainActor
 struct ReaderView: View {
   @EnvironmentObject private var state: AppState
@@ -22,6 +33,9 @@ struct ReaderView: View {
   @State private var errorText: String?
   @State private var history: [(id: String, title: String)] = []
   @State private var toast: String?
+
+  /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
+  @State private var sessionStart: Date?
 
   var body: some View {
     Group {
@@ -39,6 +53,7 @@ struct ReaderView: View {
     }
     .navigationTitle(currentTitle.isEmpty ? entry.title : currentTitle)
     .navigationBarTitleDisplayMode(.inline)
+    .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
         Menu {
@@ -98,6 +113,18 @@ struct ReaderView: View {
       currentDocId = entry.docId
       currentTitle = entry.title
       await load(docId: entry.docId, title: entry.title)
+    }
+    .onAppear {
+      // 打开即记一笔，用来喂书架上的「继续阅读」。
+      // 就地跳转（handleSiYuanLink）不走这里，那个路径在 load() 里自己记。
+      ReadingProgress.shared.markOpened(docId: currentDocId ?? entry.docId)
+      sessionStart = Date()
+    }
+    .onDisappear {
+      if let sessionStart {
+        ReadingProgress.shared.addReadingTime(Int(Date().timeIntervalSince(sessionStart)))
+      }
+      sessionStart = nil
     }
   }
 
@@ -171,6 +198,8 @@ struct ReaderView: View {
       payload = loaded
       currentDocId = docId
       currentTitle = loaded.title.isEmpty ? (title ?? entry.title) : loaded.title
+      // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇
+      ReadingProgress.shared.markOpened(docId: docId)
     } catch {
       // 失败时保留 payload（便于「返回上一篇」），但 errorText 会让错误页优先显示
       errorText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

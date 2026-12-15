@@ -1,13 +1,15 @@
 :root {
+  /* 配色与原生壳共用一套中性灰：选题上刻意避开 iOS 的紫灰（#F2F2F7），
+     改用更冷的 #F3F4F6，否则 WebView 里的正文和原生卡片会像两个 App。 */
   --bg: #ffffff;
-  --bg-soft: #f6f7f9;
-  --fg: #1f2328;
-  --fg-soft: #59636e;
-  --accent: #3573f0;
-  --border: #e3e6ea;
-  --code-bg: #f6f8fa;
-  --quote-bar: #d0d7de;
-  --inl-bg: #f2f4f7;
+  --bg-soft: #f3f4f6;
+  --fg: #111214;
+  --fg-soft: #6f7072;
+  --accent: #3e8ef7;
+  --border: #e8e9eb;
+  --code-bg: #f5f6f7;
+  --quote-bar: #d8d9dc;
+  --inl-bg: #f0f1f3;
   --mark: #fff3b0;
   --font-size: 16px;
   color-scheme: light dark;
@@ -15,15 +17,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #16181d;
-    --bg-soft: #1d2027;
-    --fg: #dfe3e8;
-    --fg-soft: #9aa4b0;
-    --accent: #6ea8fe;
-    --border: #2c313a;
-    --code-bg: #1b1f26;
-    --quote-bar: #3a4150;
-    --inl-bg: #23282f;
+    /* 暗色正文用 #1B1C1E，和原生 canvas 完全同色：
+       进出阅读页时背景不跳色，衔接感靠的是"一模一样"而不是"几乎一样"。 */
+    --bg: #1b1c1e;
+    --bg-soft: #242528;
+    --fg: #e8e9eb;
+    --fg-soft: #8e8f93;
+    --accent: #4c93f8;
+    --border: #2e2f32;
+    --code-bg: #202124;
+    --quote-bar: #3a3b3f;
+    --inl-bg: #26272a;
     --mark: #5a4a12;
   }
 }
@@ -40,7 +44,7 @@ html, body {
 
 body {
   font: var(--font-size)/1.75 -apple-system, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
-  padding: 16px 18px calc(40px + env(safe-area-inset-bottom));
+  padding: 18px 20px calc(40px + env(safe-area-inset-bottom));
   overflow-wrap: break-word;
 }
 

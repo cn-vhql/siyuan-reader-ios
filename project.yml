@@ -23,6 +23,7 @@ targets:
       - path: SiYuanReader/App
       - path: SiYuanReader/Model
       - path: SiYuanReader/Net
+      - path: SiYuanReader/Theme
       - path: SiYuanReader/Views
       - path: SiYuanReader/Resources/Assets.xcassets
       # webassets 用「文件夹引用」打包，保留 index.html / reader.js / app.css / vendor 的层级。
