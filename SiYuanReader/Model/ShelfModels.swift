@@ -724,6 +724,11 @@ final class ShelfStore: ObservableObject {
     }
   }
 
+  /// 笔记本显示名。找不到时退回空串（推荐卡的出处行会自然少一段）。
+  func notebookName(for notebookId: String) -> String {
+    notebookNames[notebookId] ?? ""
+  }
+
   /// 文档 id → 可打开的书卡壳。
   ///
   /// 推荐项是**文档**，但 push 需要 `Book`（扉页/正文都从它取标题与形态）。

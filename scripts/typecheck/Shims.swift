@@ -37,17 +37,6 @@ public struct StubState<Value> {
 }
 
 @propertyWrapper
-public struct StubBinding<Value> {
-  private let box: StubBox<Value>
-  public var wrappedValue: Value {
-    get { box.value }
-    nonmutating set { box.value = newValue }
-  }
-  public var projectedValue: Binding<Value> { fatalError("typecheck-only shim") }
-  public init(wrappedValue: Value) { box = StubBox(wrappedValue) }
-}
-
-@propertyWrapper
 public struct StubObserved<Value> {
   public var wrappedValue: Value {
     get { fatalError("typecheck-only shim") }
@@ -100,3 +89,13 @@ public struct StubAppStorage<Value> {
   public var projectedValue: Binding<Value> { fatalError("typecheck-only shim") }
   public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
 }
+
+// MARK: - 关于 iOS-only API
+
+// `navigationBarHidden` / `navigationBarTrailing` / `textInputAutocapitalization` /
+// `UIViewRepresentable` 等在 macOS SDK 里要么标 unavailable、要么不存在。
+//
+// **不要在这里给它们加替身。** 正确的做法是 `scripts/typecheck.sh` 里的
+// `-Xfrontend -disable-availability-checking`：它让可用性诊断根本不产生，
+// 于是检查能跑完全部文件。逐个加替身是打地鼠——每出现一个新符号就漏一次，
+// 而漏一次的表现是「本地通过、CI 报错」（见 typecheck.sh 头部第 3 条）。

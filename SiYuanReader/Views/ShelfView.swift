@@ -311,7 +311,7 @@ struct ShelfView: View {
                 RecommendedDocCell(
                   book: item.book,
                   reason: item.reason,
-                  source: sourcePath(for: item.doc)
+                  source: sourcePath(for: item.docId)
                 )
               }
               .buttonStyle(.plain)
@@ -352,15 +352,14 @@ struct ShelfView: View {
   /// 只写笔记本名太粗（「AI与技术」下有 91 篇），只写目录又不知道在哪个本子里，
   /// 所以两段都写、从头部截断（`truncationMode(.head)`）——
   /// 越靠后的目录越能说明这篇是什么。
-  private func sourcePath(for doc: RecommendationEngine.Doc) -> String {
-    guard let node = store.node(for: doc.id) else {
-      return doc.notebookName
-    }
+  private func sourcePath(for docId: String) -> String {
+    guard let node = store.node(for: docId) else { return "" }
+    let notebookName = store.notebookName(for: node.notebookId)
     // breadcrumb 含自己，去掉最后一层留父目录
     let parents = node.breadcrumb.dropLast()
-    guard !parents.isEmpty else { return doc.notebookName }
+    guard !parents.isEmpty else { return notebookName }
     let tail = parents.suffix(2).joined(separator: " / ")
-    return doc.notebookName.isEmpty ? tail : "\(doc.notebookName) / \(tail)"
+    return notebookName.isEmpty ? tail : "\(notebookName) / \(tail)"
   }
 
   // MARK: - 书架

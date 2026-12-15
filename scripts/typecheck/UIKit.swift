@@ -29,6 +29,11 @@ public extension NSColor {
   convenience init(dynamicProvider: @escaping (UITraitCollection) -> NSColor) {
     self.init()
   }
+
+  /// `Color(.systemBackground)` 需要 `UIColor.systemBackground`。
+  /// 桩里 `UIColor` 就是 `NSColor`，而 macOS 没有这个成员——
+  /// 补一个只为让那个调用点通过类型检查（不通会连带挡住后面整个文件的检查）。
+  static var systemBackground: NSColor { .white }
 }
 
 open class UITabBarAppearance: NSObject {
@@ -99,4 +104,14 @@ open class UITabBarController: UIViewController {
 open class UIPasteboard: NSObject {
   public static let general = UIPasteboard()
   public var string: String?
+}
+
+// MARK: - WebKit 相关的最小声明
+
+/// `WKWebViewConfiguration.dataDetectorTypes` 的类型。真 WebKit 里是
+/// `OptionSet`；这里只需能写出 `[]` 与 `.all`。
+public struct WKDataDetectorTypes: OptionSet {
+  public let rawValue: UInt
+  public init(rawValue: UInt) { self.rawValue = rawValue }
+  public static let all = WKDataDetectorTypes(rawValue: 1)
 }
