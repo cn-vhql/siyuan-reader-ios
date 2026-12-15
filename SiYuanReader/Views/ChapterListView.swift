@@ -1,50 +1,65 @@
 import SwiftUI
 
-/// 章节目录。本地树，展开/收起零请求、瞬时响应。
+/// 完整目录。**与扉页的目录预览是同一份数据、同一个顺序**（`ShelfNode.toc()`），
+/// 区别只是这一页没有封面和按钮，可以占满屏。
+///
+/// ## 为什么不再做成可展开的树
+///
+/// 之前是可展开的树：点容器展开、点文档进正文。它有两个说不通的地方：
+///
+/// 1. **书不是文件系统。** 思源的树是「文件夹 / 文件」两态，而读者面对一本书时
+///    想的是「第几章」。树里点三下才到正文，而读者心里那本书是一条线。
+/// 2. **「卷」和「章」在树里长得一样。** 有子目录的书，容器本身就是一层
+///    没有正文的节点，展开它只是把下一层露出来——读者要多付出一次点击，
+///    换来的只是「它是卷」这个信息，而这个信息用缩进就够表达了。
+///
+/// 所以这一页直接铺**阅读顺序**：编号连续，卷的子节点缩进一级。
+/// 点任意一行都进正文，不需要展开。
 ///
 /// ## 为什么不持 `ShelfStore`
 ///
-/// 目录页位于全 App 最深的一条导航栈上：书架 → 扉页 → 目录 → 正文（4 层）。
+/// 本页位于全 App 最深的一条导航栈上：书架 → 扉页 → 目录 → 正文（4 层）。
 /// iOS 15 的 `NavigationView` 在栈深 ≥3 时，**任意一层因 `@Published` 重绘，
-/// 就会把上面几层一起弹掉**。`ShelfStore` 持有 4 个 `@Published`
-/// （`sections` / `isLoading` / `errorText` / `recommendation`），只要被观察，
-/// 后台刷新或推荐重算就会重绘本页 → 把状态、把刚推入的正文页弹掉。
-///
-/// 本页实际只需要一份 `root` 树快照（`flattened` 只读它），
+/// 就会把上面几层一起弹掉**。本页只需要一份 `root` 树快照（`toc()` 只读它），
 /// 所以要了 `store` 也用不上：删掉它，等于拆掉一条不需要的重绘通道。
-///
-/// 缩进策略：**只对前 2 层缩进，第 3 层起不再缩进**。
-/// 你的库最深 5 层，若按每层 16pt 缩进，375pt 屏宽会被吃掉 80pt，
-/// 标题只剩不到 100pt——手机上根本读不出区别。
-/// 第 3 层起改用「左侧 2pt 竖线 + 更淡的字色」表达层级，宽度只花 8pt。
 @MainActor
 struct ChapterListView: View {
   let root: ShelfNode?
   let notebookName: String
 
-  @State private var expanded: Set<String> = []
   /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
   @State private var route: ReaderEntry?
+
+  private var entries: [(node: ShelfNode, depth: Int)] { root?.toc() ?? [] }
 
   var body: some View {
     ZStack {
       Palette.canvas.ignoresSafeArea()
 
-      if let root {
+      if root == nil {
+        Text("目录不可用")
+          .font(Typo.body)
+          .foregroundColor(Palette.textSecondary)
+      } else if entries.isEmpty {
+        Text("这本书还没有可读的章节")
+          .font(Typo.body)
+          .foregroundColor(Palette.textSecondary)
+      } else {
         List {
-          ForEach(flattened(root), id: \.node.id) { item in
-            row(item)
-              .listRowBackground(Palette.surface)
-              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-              .listRowSeparatorTint(Palette.hairline)
+          ForEach(Array(entries.enumerated()), id: \.element.node.id) { index, entry in
+            Button {
+              route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
+            } label: {
+              row(index: index + 1, node: entry.node, depth: entry.depth)
+            }
+            .buttonStyle(.plain)
+            .listRowBackground(Palette.surface)
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .listRowSeparatorTint(Palette.hairline)
           }
         }
         .listStyle(.plain)
         .background(Palette.canvas)
-      } else {
-        Text("目录不可用")
-          .font(Typo.body)
-          .foregroundColor(Palette.textSecondary)
       }
     }
     .pushDestination($route) { entry in
@@ -56,171 +71,37 @@ struct ChapterListView: View {
     // 进到扉页起就收掉底部 tab：从这里往下全是「阅读」上下文，
     // 底部书架/我 两个 tab 在这条路径上没有任何意义，反而是误触源。
     .hidesTabBar()
-    .onAppear(perform: expandFirstLevel)
-  }
-
-  /// 顶层用 semibold 做层次，子层用 regular，字号同为 15。
-  ///
-  /// 从行内三元表达式里提出来，有两个原因：
-  /// 1. 嵌套三元 + `Font.system` 的重载解析会让 Swift 类型检查器超时
-  ///    （CI 实测过一次，见 `ShelfModels.buildTree` 的注释）。
-  /// 2. 原写法本来就是错的：`depth == 0 ? Typo.body : Font.system(size: 15, weight: depth == 0 ? .semibold : .regular)`
-  ///    里内层三元只在外层假分支求值，所以永远命中 `.regular`，顶层标题从未加粗过。
-  private static func titleFont(depth: Int) -> Font {
-    if depth == 0 {
-      return Font.system(size: 15, weight: .semibold)
-    }
-    return Font.system(size: 15, weight: .regular)
   }
 
   // MARK: - 行
 
-  /// 一行目录。
+  /// 一行目录：编号 + 标题 + 缩进。
   ///
-  /// **容器文档**（有子文档、自己没有正文，全库 36/617 篇）不进阅读页：
-  /// 点它只能看到一串书名链接甚至空白，而列表里写着「N 篇」，
-  /// 用户的理解就是「显示 n 篇，点进去没有」（问题 #6）。
-  /// 所以这类行整行都是展开器，箭头方向直接反映展开状态。
-  @ViewBuilder
-  private func row(_ item: FlatItem) -> some View {
-    let node = item.node
-    let depth = item.depth
+  /// 编号是**阅读顺序的序号**（容器不计入），与扉页「读至第 N 章」同一个来源，
+  /// 所以两处永远对得上。
+  private func row(index: Int, node: ShelfNode, depth: Int) -> some View {
+    HStack(spacing: 12) {
+      Text("\(index)")
+        .font(.system(size: 13, weight: .medium))
+        .foregroundColor(Palette.textTertiary)
+        .monospacedDigit()
+        .frame(width: 30, alignment: .trailing)
+        // 缩进只吃编号左边的空间，编号仍然垂直对齐成一条线。
+        .padding(.leading, CGFloat(min(depth, 3)) * 14)
 
-    HStack(spacing: 0) {
-      // 展开箭头：只给有子节点的行
-      Button {
-        toggle(node)
-      } label: {
-        ZStack {
-          if node.hasChildren {
-            Image(systemName: "chevron.right")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundColor(Palette.textTertiary)
-              .rotationEffect(.degrees(expanded.contains(node.id) ? 90 : 0))
-          }
-        }
-        .frame(width: 30, height: 44)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .disabled(!node.hasChildren)
+      Text(node.title)
+        .font(Typo.body)
+        .foregroundColor(depth >= 2 ? Palette.textSecondary : Palette.textPrimary)
+        .lineLimit(2)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
 
-      if node.isContainer {
-        // 容器：整行只负责展开/收起
-        Button {
-          toggle(node)
-        } label: {
-          rowLabel(node, depth: depth, showsDisclosure: true)
-        }
-        .buttonStyle(.plain)
-      } else {
-        Button {
-          route = ReaderEntry(docId: node.id, title: node.title)
-        } label: {
-          rowLabel(node, depth: depth, showsDisclosure: false)
-        }
-        .buttonStyle(.plain)
-      }
+      Image(systemName: "chevron.right")
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundColor(Palette.textTertiary)
     }
-    .padding(.leading, indent(for: depth))
-    // 第 3 层起用左侧细线表达层级，替代无限缩进
-    .overlay(alignment: .leading) {
-      if depth >= 2 {
-        Rectangle()
-          .fill(Palette.hairline)
-          .frame(width: 2)
-          .padding(.vertical, 6)
-          .padding(.leading, 30 + CGFloat(min(depth, 2)) * 16)
-      }
-    }
-  }
-
-  private func rowLabel(_ node: ShelfNode, depth: Int, showsDisclosure: Bool) -> some View {
-    HStack(spacing: 8) {
-      // 目录行也给类型图标：书架格子上用书脊/稿纸区分，
-      // 到这里只剩一行文字（没有封面），需要另一个信号接上。
-      Image(systemName: rowIcon(node))
-        .font(.system(size: 12, weight: .medium))
-        .foregroundColor(depth >= 3 ? Palette.textTertiary : Palette.textSecondary)
-        .frame(width: 16)
-
-      VStack(alignment: .leading, spacing: 2) {
-        Text(node.title)
-          .font(Self.titleFont(depth: depth))
-          .foregroundColor(depth >= 3 ? Palette.textSecondary : Palette.textPrimary)
-          .lineLimit(2)
-          .multilineTextAlignment(.leading)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        if showsDisclosure {
-          Text("分类 · \(node.descendantCount) 篇")
-            .font(.system(size: 11))
-            .foregroundColor(Palette.textTertiary)
-        } else if node.hasChildren {
-          // 有正文又有子文档：进去是正文，章节在里面，标清楚
-          Text("\(node.descendantCount) 篇子文档")
-            .font(.system(size: 11))
-            .foregroundColor(Palette.textTertiary)
-        }
-      }
-      Spacer(minLength: 4)
-    }
-    .padding(.vertical, 11)
-    .padding(.trailing, 14)
+    .padding(.trailing, 16)
+    .padding(.vertical, 14)
     .contentShape(Rectangle())
-  }
-
-  /// 三种形态，一句话能读出来：能展开的文件夹 / 有正文也有章节的书 / 单篇。
-  private func rowIcon(_ node: ShelfNode) -> String {
-    if node.isContainer { return "folder" }
-    if node.hasChildren { return "book.closed" }
-    return "doc.text"
-  }
-
-  private func indent(for depth: Int) -> CGFloat {
-    // 0 → 4，1 → 20，2 → 36，3+ → 44（封顶）
-    switch depth {
-    case 0: return 4
-    case 1: return 20
-    case 2: return 36
-    default: return 44
-    }
-  }
-
-  private func toggle(_ node: ShelfNode) {
-    if expanded.contains(node.id) {
-      expanded.remove(node.id)
-    } else {
-      expanded.insert(node.id)
-    }
-  }
-
-  private func expandFirstLevel() {
-    // 根节点的直接子级默认展开，用户不用点两下才看到第一章
-    guard let root else { return }
-    expanded.insert(root.id)
-  }
-
-  // MARK: - 拉平
-
-  struct FlatItem {
-    let node: ShelfNode
-    let depth: Int
-  }
-
-  private func flattened(_ root: ShelfNode) -> [FlatItem] {
-    var out: [FlatItem] = []
-
-    func walk(_ nodes: [ShelfNode], depth: Int) {
-      for node in nodes {
-        out.append(FlatItem(node: node, depth: depth))
-        if expanded.contains(node.id) {
-          walk(node.children, depth: depth + 1)
-        }
-      }
-    }
-
-    // 根节点的子级从 depth 0 开始（根自己不出现在目录里）
-    walk(root.children, depth: 0)
-    return out
   }
 }

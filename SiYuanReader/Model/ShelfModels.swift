@@ -76,6 +76,44 @@ final class ShelfNode: Identifiable {
     for child in children { out.append(contentsOf: child.flatten()) }
     return out
   }
+
+  /// 目录（即阅读顺序）：本书下所有**可读文档**，按先序遍历，容器不占位。
+  ///
+  /// 为什么需要一个单独的方法：扉页目录要编号、「读至第 N 章」、「从第一章开始」
+  /// 要取第一个可读节点。这三处以前各自在 `flatten()` 上做过滤，于是踩了同一个坑：
+  ///
+  /// - `firstChapter` = `flatten().first { $0.id != book.id }`——
+  ///   第一个子级若是容器（有子文档、自己没正文），点「开始阅读」就打开空白页；
+  /// - `chapterIndex` = `flatten()` 的下标，而 `flatten()` **包含容器**，
+  ///   于是第一版真实章节显示成「第 2 章」。
+  ///
+  /// 现在只有一个定义：**容器不算一章**。所以「第 N 章」里的 N
+  /// 是用户数得出来的那个数（可读文档的序号），不是树里的位置。
+  ///
+  /// - 根（书自己）不进目录。
+  /// - 无正文、无子文档的空文档跳过：否则编号会在它那里凭空断一号。
+  /// - 每项带 `depth`：容器不占行，但它的子节点缩进一级，
+  ///   于是「卷 → 节」的形状仍然保留，不需要多一次展开。
+  func toc() -> [(node: ShelfNode, depth: Int)] {
+    toc(startingAt: 0)
+  }
+
+  private func toc(startingAt depth: Int) -> [(node: ShelfNode, depth: Int)] {
+    var out: [(node: ShelfNode, depth: Int)] = []
+
+    for child in children {
+      // 空的叶子直接跳过；容器和正常文档都要看。
+      if !child.isContainer && !child.hasOwnContent && !child.hasChildren { continue }
+
+      if !child.isContainer {
+        out.append((node: child, depth: depth))
+      }
+      // 子节点永远比父节点深一级。容器自己不占行，
+      // 所以它的子节点正好落在容器「本来该在」的那一级上。
+      out.append(contentsOf: child.toc(startingAt: depth + 1))
+    }
+    return out
+  }
 }
 
 // MARK: - SQL 行
@@ -182,9 +220,12 @@ struct Book: Identifiable, Hashable {
     switch kind {
     case .book:
       guard chapterCount > 0 else { return nil }
+      // 有卷的书，`chapterCount` 是**直接子节点数**，其中一部分是卷不是章；
+      // 而 `descendantCount` 才是可读文档总数。两者不等时以篇数为准，
+      // 否则会出现「1 章 · 共 12 篇」这种自相矛盾的副标题。
       return descendantCount == chapterCount
-        ? "\(chapterCount) 章"
-        : "\(chapterCount) 章 · 共 \(descendantCount) 篇"
+        ? "\(chapterCount) 篇"
+        : "\(descendantCount) 篇"
     case .single:
       guard let updated, updated.count >= 8 else { return nil }
       return DocDateFormat.compact(updated)
@@ -369,6 +410,15 @@ final class ShelfStore: ObservableObject {
     return []
   }
 
+  /// 所有顶层文档（每本“书”的根）。
+  ///
+  /// 给阅读页判断「同级读完之后全书还有没有」用：同级没有下一篇时，
+  /// 需要回到所在的那本书，再看全书阅读顺序里还有没有后面的文档。
+  /// 只读快照，不订阅。
+  var allRoots: [ShelfNode] {
+    trees.values.flatMap { $0 }
+  }
+
   /// 含 `id` 的那一层节点数组。从根开始逐层下探。
   private static func siblingList(containing id: String, in nodes: [ShelfNode]) -> [ShelfNode]? {
     if nodes.contains(where: { $0.id == id }) { return nodes }
@@ -486,7 +536,7 @@ final class ShelfStore: ObservableObject {
       if book.kind == .single { score -= 4 }
 
       let best = reasons.max { $0.weight < $1.weight }?.text
-      let fallback = book.kind == .book ? "\(book.chapterCount) 章的书" : "独立文稿"
+      let fallback = book.kind == .book ? "\(book.descendantCount) 篇的书" : "独立文稿"
       return Scored(
         item: RecommendItem(book: book, reason: best ?? fallback),
         score: score,

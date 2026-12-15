@@ -21,24 +21,29 @@ struct BookDetailView: View {
 
   private var node: ShelfNode? { store.node(for: book.id) }
 
-  /// 从第一章开始读（先序遍历的第二个节点，第一个是自己）
-  private var firstChapter: ShelfNode? {
-    node?.flatten().first { $0.id != book.id }
-  }
+  /// 本书的阅读顺序（容器不占位，见 `ShelfNode.toc()`）。
+  /// 扉页的三处逻辑都从这里取，否则「开始阅读」会打开容器空白页、
+  /// 「读至第 N 章」的 N 会把容器也数进去。
+  private var toc: [(node: ShelfNode, depth: Int)] { node?.toc() ?? [] }
+
+  /// 第一个可读的节点。以前是 `flatten().first { $0.id != book.id }`，
+  /// 第一个子级若是容器就会打开一个空白页。
+  private var firstChapter: ShelfNode? { toc.first?.node }
 
   /// 上次读到的那一章
   private var lastChapter: ShelfNode? {
     guard let docId = progress.mostRecentDocId,
-          let node,
-          node.flatten().contains(where: { $0.id == docId })
+          let hit = toc.first(where: { $0.node.id == docId })
     else { return nil }
-    return store.node(for: docId)
+    return hit.node
   }
 
+  /// 在阅读顺序里的位置（1-based，容器不计入）。
   private var chapterIndex: Int? {
-    guard let lastChapter, let flat = node?.flatten() else { return nil }
-    guard let index = flat.firstIndex(where: { $0.id == lastChapter.id }) else { return nil }
-    return index
+    guard let lastChapter,
+          let index = toc.firstIndex(where: { $0.node.id == lastChapter.id })
+    else { return nil }
+    return index + 1
   }
 
   var body: some View {
@@ -178,19 +183,19 @@ struct BookDetailView: View {
 
   @ViewBuilder
   private var chapterPreview: some View {
-    if let node, !node.children.isEmpty {
-      // 全部章节目录，不再只取前 4 条。
-      // 原先取 4 条是为了扉页不过长，代价是「这本到底有多少章、到底有哪些」
-      // 必须再点一次「目录」才知道——多一次跳转换来的只是省下一点滚动，
-      // 而在只需要“看一眼目录”的场景里那一次跳转就是全部成本。
-      let all = node.children
+    let entries = toc
+    // 不写 `return`：`@ViewBuilder` 遇到显式 return 会被禁用，
+    // 那样 `if` 分支就得自己保证类型，Group 反而成了多余的一层。
+    if !entries.isEmpty {
       VStack(alignment: .leading, spacing: 0) {
         HStack {
           Text("目录")
             .font(Typo.cardTitle)
             .foregroundColor(Palette.textPrimary)
           Spacer()
-          Text("\(node.childCount) 章")
+          // 计数用「篇」而不是「章」：有卷的书，卷不是一章，
+          // 写「N 章」会和下面的编号对不上。
+          Text("\(entries.count) 篇")
             .font(Typo.caption)
             .foregroundColor(Palette.textTertiary)
         }
@@ -198,20 +203,22 @@ struct BookDetailView: View {
         .padding(.bottom, 12)
 
         VStack(spacing: 0) {
-          ForEach(Array(all.enumerated()), id: \.element.id) { index, child in
-            // 预览里的容器文档也直接跳目录，不进空白正文页
+          ForEach(Array(entries.enumerated()), id: \.element.node.id) { index, entry in
             Button {
-              if child.isContainer {
-                route = .chapters
-              } else {
-                route = .reader(docId: child.id, title: child.title)
-              }
+              route = .reader(docId: entry.node.id, title: entry.node.title)
             } label: {
-              ChapterRow(index: index + 1, node: child, showsArrow: true)
+              // 编号 = 阅读顺序的下标，与「读至第 N 章」同一个来源，
+              // 所以点第 3 行进去，扉页上写的就一定是「第 3 章」。
+              ChapterRow(
+                index: index + 1,
+                node: entry.node,
+                showsArrow: true,
+                depth: entry.depth
+              )
             }
             .buttonStyle(.plain)
 
-            if index < all.count - 1 {
+            if index < entries.count - 1 {
               Rectangle()
                 .fill(Palette.hairline)
                 .frame(height: Metric.hairlineWidth)
@@ -224,7 +231,6 @@ struct BookDetailView: View {
       }
     }
   }
-
 }
 
 // MARK: - 时间格式
@@ -254,26 +260,29 @@ struct ChapterRow: View {
   let index: Int
   let node: ShelfNode
   var showsArrow = false
+  /// 嵌套层级。卷的子节点缩进一级——编号仍然是连续的阅读顺序，
+  /// 缩进只表达「这一节属于哪个卷」，不影响「第 N 章」的 N。
+  var depth = 0
 
   var body: some View {
     HStack(spacing: 12) {
+      // 缩进只吃掉编号左边的空间，编号本身保持右对齐成一条线，
+      // 于是「1 2 3 …」始终垂直对齐，缩进只体现层级。
       Text("\(index)")
         .font(.system(size: 12, weight: .medium))
         .foregroundColor(Palette.textTertiary)
         .monospacedDigit()
         .frame(width: 24, alignment: .trailing)
+        .padding(.leading, CGFloat(min(depth, 2)) * 14)
 
       VStack(alignment: .leading, spacing: 2) {
         Text(node.title)
           .font(Typo.body)
-          .foregroundColor(Palette.textPrimary)
+          .foregroundColor(depth >= 2 ? Palette.textSecondary : Palette.textPrimary)
           .lineLimit(2)
           .multilineTextAlignment(.leading)
-        if node.descendantCount > 0 {
-          Text("\(node.descendantCount) 篇")
-            .font(.system(size: 11))
-            .foregroundColor(Palette.textTertiary)
-        }
+        // 这里不再写「N 篇」：扉页目录已经是全量扁平列表，
+        // 子文档就在下面几行，再标一次数量是同一信息占两行。
       }
 
       Spacer(minLength: 6)

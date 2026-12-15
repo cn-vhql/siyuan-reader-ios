@@ -284,9 +284,33 @@ struct ReaderView: View {
     return nil
   }
 
+  /// 全书阅读顺序里，当前文档之后还有没有别的可读文档。
+  ///
+  /// 只在「同级没有下一篇」时才查（见 `goToNext`），所以不影响常规路径的性能。
+  private var hasMoreAfterCurrent: Bool {
+    guard let id = currentDocId ?? entry.docId as String? else { return false }
+    // 书可能有多层：先在每一棵树里找包含它的那本“书”，再用 `toc()` 判断。
+    for root in ShelfStore.shared.allRoots {
+      guard let hit = root.flatten().first(where: { $0.id == id }) else { continue }
+      // 自身就是顶层文档（散篇/整本书）：它没有“后面”
+      if hit.id == root.id { return false }
+      let ordered = root.toc()
+      guard let index = ordered.firstIndex(where: { $0.node.id == id }) else { return false }
+      return index < ordered.count - 1
+    }
+    return false
+  }
+
   private func goToNext() {
     guard let next = nextEntry else {
-      showToast("已是同目录的最后一篇")
+      // 「下一篇」只走同级（见 `nextEntry` 的注释）。但同级走完不等于全书读完：
+      // 有卷的书里，一个卷的最后一节后面还有下一个卷。直接说「已是最后一篇」
+      // 会让用户以为读完了，所以这里分两种情况说。
+      if hasMoreAfterCurrent {
+        showToast("本节已读完，下一章在目录里")
+      } else {
+        showToast("已是全书的最后一篇")
+      }
       return
     }
     Task {

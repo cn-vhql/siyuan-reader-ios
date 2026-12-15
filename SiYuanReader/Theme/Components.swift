@@ -254,7 +254,7 @@ enum CoverStyle: Int {
 /// 差别做在三层上，一层都不靠颜色（颜色是随机的，靠它区分等于没区分）：
 /// 1. **书脊**：左侧 8pt 压暗条 + 高光细线，这是「实体书」的强符号
 /// 2. **厚度**：右侧留 2pt 暗边，让封面像有厚度的物体而不是一张贴纸
-/// 3. **角标**：右下角「N 章」，文稿没有
+/// 3. **角标**：右下角「N 篇」（可读文档总数，容器不计），文稿没有
 struct BookCover: View {
   let book: Book
 
@@ -275,8 +275,10 @@ struct BookCover: View {
         .stroke(Color.white.opacity(book.kind == .book ? 0.12 : 0), lineWidth: 1)
     )
     .overlay(alignment: .bottomTrailing) {
-      if book.kind == .book, book.chapterCount > 0 {
-        Text("\(book.chapterCount) 章")
+      if book.kind == .book, book.descendantCount > 0 {
+        // 用可读文档总数，不用直接子节点数：有卷的书里，
+        // 卷本身不是一章，写「N 章」会和扉页目录的编号对不上。
+        Text("\(book.descendantCount) 篇")
           .font(.system(size: 10, weight: .medium))
           .foregroundColor(.white.opacity(0.85))
           .padding(.horizontal, 5)
@@ -575,12 +577,13 @@ struct BookCell: View {
   }
 
   /// 格子副标题。刻意**不使用** `book.subtitle`：
-  /// 书的封面角标已经写了「N 章」，再用同一句就是重复占位。
-  /// 这里改成全书篇数（角标给不出这个信息），单篇仍用日期。
+  /// 封面角标已经写了全书篇数，这里改用最近更新时间——两个位置信息不重叠，
+  /// 且「上次读到哪」和「什么时候更新的」是两类不同的信号。
   private var cellSubtitle: String? {
     switch book.kind {
     case .book:
-      return book.descendantCount > 0 ? "全书 \(book.descendantCount) 篇" : nil
+      guard let updated = book.updated, updated.count >= 8 else { return nil }
+      return "更新 " + DocDateFormat.short(updated)
     case .single:
       return book.subtitle
     }

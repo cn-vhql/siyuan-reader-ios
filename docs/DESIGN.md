@@ -804,6 +804,56 @@ SiYuanReader/
 
 ---
 
+### 12.10 返回书架时 tab 延迟、嵌套目录的呈现（2026-12-15 补）
+
+**症状 A**：从阅读路径（扉页/目录/正文）返回书架后，底部 tab 要过几秒才出现。
+
+**根因**：上一版用 `depth += 1 / -= 1` 计数 + 0.35s 延迟恢复，两个问题：
+
+| 问题 | 机制 |
+|---|---|
+| 计数会漂 | `onAppear` / `onDisappear` 在 iOS 15 `NavigationView` 上并非严格成对（快速连点返回、转场被打断、被 sheet 盖住都会多算/少算）。漂高一次，栏就再也不回来，直到某次 pop 恰好补回 0 |
+| 延迟在赌顺序 | 0.35s 内若又有页面 `hide()`，恢复被取消并重新计时；连 pop 几层就叠成肉眼可见的迟到 |
+
+**修法（三层，`Theme/TabBarState.swift`）**：
+
+| 层 | 做法 | 为什么 |
+|---|---|---|
+| 状态表示 | `Set<ObjectIdentifier> owners` 取代计数器 | 每个页面持有一个 `TabBarOwnerToken`（`@State` 持有，生命周期跟随视图实例）；登记/注销**幂等**，「回调不成对」在原理上不再能污染状态 |
+| 恢复时机 | 保留 0.15s 延迟，但**可自我取消**：任何 `hide()` 取消它，触发时再检查集合是否仍为空 | 只为盖住「旧页注销 → 新页登记」的空窗（push 时两者紧邻，中间集合会短暂为空） |
+| 确定性信号 | `ShelfView.onChange(of: route)` 变回 `nil` 时调 `TabBarState.shared.showAllImmediately()` | `route` 由 `PushDestination` 的 `isActive` set 闭包写入，**与转场动画无关**，也不依赖回调配对。回到根是可观测事实，不需要推断 |
+
+**症状 B**：书籍介绍的「目录」里，有的条目下面还有子目录，有的就是一篇文档，呈现方式待定。
+
+**决定**：扉页目录与目录页都改为**扁平阅读顺序 + 缩进**（用户选定），「下一篇」保持**同级连续**（用户选定）。
+
+**根因**：思源的树是「文件夹 / 文件」两态，而书是线性的。旧代码三处各自在 `flatten()` 上做过滤，于是踩了同一个坑：
+
+| 位置 | 旧实现 | 后果 |
+|---|---|---|
+| `BookDetailView.firstChapter` | `flatten().first { $0.id != book.id }` | 第一个子级若是容器（有子文档、自己无正文），点「开始阅读」打开空白页 |
+| `BookDetailView.chapterIndex` | `flatten()` 的下标 | `flatten()` **包含容器**，第一版真实章节显示成「第 2 章」 |
+| `ReaderView.nextEntry` | 同级兄弟里找非容器 | 正确（保留了），但「已是同目录最后一篇」在还有下一卷时会误导 |
+
+**修法**：新增 `ShelfNode.toc() -> [(node: ShelfNode, depth: Int)]` 作为**唯一**的阅读顺序定义：
+
+- 容器（`isContainer`）**不占行**，但它的子节点 `depth + 1` —— 「卷 → 节」的形状用缩进表达，不需要展开；
+- 根（书自己）不进目录；无正文且无子文档的空文档跳过（否则编号凭空断一号）；
+- 编号 = `toc()` 的 1-based 下标，所以「点第 3 行」与「读至第 3 章」永远是同一个数。
+
+| 位置 | 改动 |
+|---|---|
+| `Model/ShelfModels.swift` | 新增 `toc()` / `private toc(startingAt:)`；新增 `ShelfStore.allRoots`（`trees.values.flatMap { $0 }`，只读快照） |
+| `Views/BookDetailView.swift` | `firstChapter` / `lastChapter` / `chapterIndex` 全部改用 `toc()`；`chapterPreview` 铺全量扁平顺序（不再 `prefix`）；`ChapterRow` 新增 `depth` 参数，缩进只吃编号左侧空间、编号保持垂直对齐；去掉行内「N 篇」副标题（全量列表里子文档就在下面几行） |
+| `Views/ChapterListView.swift` | 整体重写：从「可展开的树」改为同一个 `toc()` 的列表视图。点任意行直接进正文，不需要展开 |
+| `Views/ReaderView.swift` | `goToNext()` 分两种提示：同级读完但全书还有 → 「本节已读完，下一章在目录里」；否则 → 「已是全书的最后一篇」。新增 `hasMoreAfterCurrent` |
+| `Model/ShelfModels.swift` `Book.subtitle` | 「N 章」→「N 篇」。有卷的书里 `chapterCount` 是直接子节点数（含卷），会写出「1 章 · 共 12 篇」这种自相矛盾的副标题 |
+| `Theme/Components.swift` | 封面角标「N 章」→「N 篇」（用 `descendantCount`）；格子副标题从「全书 N 篇」（与角标重复）改成「更新 YYYY-MM-DD」 |
+
+**取舍说明**：扉页目录现在是全量列表，深目录的书会很长——但上一版已经是「全部显示」了（§12.8 第 2 条），所以这不是新引入的成本，换来的是「不用展开就知道全书结构」。
+
+---
+
 ## 13. 已删除的写能力（存档，供将来参考）
 
 2026-12-15 删除了三个文件共 601 行：

@@ -89,6 +89,15 @@ struct ShelfView: View {
       // 不登记的话，扉页/目录压在下面重绘会把上面两层导航一起弹掉（见
       // `tracksReadingProgress` 的注释）。
       .tracksReadingProgress()
+      // 回到根（计数器变 nil）就立刻把底部栏拍回可见。
+      //
+      // 不再依赖「被 pop 的页面会在转场前收到 onDisappear」那个假设——
+      // iOS 15 的 `NavigationView` 会把它推到转场之后，而底部栏的恢复
+      // 又等一个延迟，两层叠起来就是用户看到的「返回书架后 tab 过几秒才出来」。
+      // `route` 由 `PushDestination` 的 `isActive` set 闭包写入，与转场无关。
+      .onChange(of: route) { newValue in
+        if newValue == nil { TabBarState.shared.showAllImmediately() }
+      }
       .task { await reload() }
     }
   }
