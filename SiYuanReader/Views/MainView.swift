@@ -89,8 +89,6 @@ struct MeView: View {
   @EnvironmentObject private var state: AppState
   @StateObject private var progress = ReadingProgress.shared
   @State private var showSettings = false
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
   @ObservedObject private var appearance = AppearanceStore.shared
 
   var body: some View {
@@ -99,26 +97,34 @@ struct MeView: View {
       // 一个 `.ignoresSafeArea()` 的兄弟节点会把 ZStack 撑成全屏框，
       // 其余内容的安全区随之失效（大标题会被状态栏压住）。
       //
-      // 顶栏也是自绘的：标题 + 右上角主题切换。系统大标题栏一旦被 iOS 15
+      // 顶栏也是自绘的：大标题 + 右上角主题切换。系统大标题栏一旦被 iOS 15
       // 摆错位置，整页从第一屏就错位，而这一页的头部本来就只有两个元素。
       VStack(spacing: 0) {
-        // 标题留空：这一页用大标题（与系统 large title 的观感一致），
-        // 标题本身作为内容的一部分随滚动走，顶栏只放右上角的主题切换。
-        // 不画发丝线：栏下就是同色的 canvas，画一条线只是无源头的分割。
-        TopBar(title: "", pageTop: pageTop, showsBack: false, showsHairline: false) {
+        // 大标题与主题按钮**同一行**，自己排。
+        //
+        // 之前是「`TopBar` 只放主题按钮（标题参数传空）+ 大标题作为内容
+        // 随 ScrollView 滚」，两者归两层布局管，于是基线不在一条线上：
+        // 大标题是 34pt 粗体，按钮是 17pt 图标装在 44pt 方框里，
+        // 两边的「行高中心」差了好几像素，看上去就是一个偏高一个偏低。
+        //
+        // 现在只留一层 `HStack(alignment: .center)`：`frame(height: 44)`
+        // 与其它页的 `TopBar` 同高（切 tab 时内容不会跳），两个元素
+        // 因 `.center` 对齐而天然共用一条中轴。
+        HStack(alignment: .center, spacing: 8) {
+          Text("我")
+            .font(.system(size: 34, weight: .bold))
+            .foregroundColor(Palette.textPrimary)
+          Spacer(minLength: 0)
           themeMenu
         }
+        // 右侧少让 10pt：文字按字形对齐左边距，40pt 的图标框有内白，
+        // 同用 20pt 会让图标看上去往里缩。
+        .padding(.leading, Metric.sideMargin)
+        .padding(.trailing, Metric.sideMargin - 10)
+        .frame(height: 44)
 
         ScrollView {
           VStack(spacing: 0) {
-            Text("我")
-              .font(.system(size: 34, weight: .bold))
-              .foregroundColor(Palette.textPrimary)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, Metric.sideMargin)
-              .padding(.top, 4)
-              .padding(.bottom, 6)
-
             statsBlock
             libraryBlock
             aboutBlock
@@ -129,7 +135,6 @@ struct MeView: View {
           .padding(.bottom, 30 + Metric.tabBarHeight)
         }
       }
-      .measurePageTop { pageTop = $0 }
       .background(Palette.canvas.ignoresSafeArea())
       .navigationBarHidden(true)
       .sheet(isPresented: $showSettings) {

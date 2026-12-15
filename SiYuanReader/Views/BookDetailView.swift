@@ -13,8 +13,6 @@ struct BookDetailView: View {
   /// 扉页上到处都是 push（继续阅读 / 从第一章 / 目录 / 预览行），
   /// 全部走一个恒定链接——扉页也观察 `progress`，重绘同样会弹掉临时链接。
   @State private var route: DetailRoute?
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   enum DetailRoute: Hashable {
     case reader(docId: String, title: String)
@@ -57,7 +55,7 @@ struct BookDetailView: View {
     // `.navigationBarHidden(false)`：系统 `UINavigationBar` 彻底不参与布局，
     // 也就不存在「iOS 15 把它摆到状态栏下面」那个问题（§12.12）。
     VStack(spacing: 0) {
-      TopBar(title: book.notebookName, pageTop: pageTop)
+      TopBar(title: book.notebookName)
 
       ScrollView {
         VStack(spacing: 0) {
@@ -87,7 +85,6 @@ struct BookDetailView: View {
         .padding(.bottom, 40)
       }
     }
-    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { route in
       switch route {

@@ -30,8 +30,6 @@ struct ShelfView: View {
   /// 改成「格子只发按钮事件 → 根视图一个恒定链接」，路径就稳了。
   @State private var route: ShelfRoute?
   @State private var showSettings = false
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   /// 一次 push 能去的地方。
   enum ShelfRoute: Hashable {
@@ -141,22 +139,24 @@ struct ShelfView: View {
       // 改法：背景**不进布局**。`.background()` 是修饰符，只画在背后、不参与
       // 兄弟布局，安全区原样传给内容。
       //
-      // ## 顶部为什么最终交给了自绘的顶部栏
+      // 顶部交给自绘的顶部栏
       //
       // 这一页曾用过 `safeAreaInset(edge: .top)`，也用过「量安全区只补差额」，
       // 都治不好 iOS 15 上「导航栏钻进状态栏」——因为根因不在本页，而在
       // `UINavigationBar` 被导航控制器摆到了 y = 0（详见 `TopBar` 的注释）。
-      // 现在本页与 push 出来的每一层共用同一套顶边处理（本页用不带标题的
-      // `TopBarArea`，因为顶行是搜索框而不是标题栏），顶部只剩一条规则：
-      // 「页面顶边到屏幕顶边差多少，就补多少」。
+      // 现在本页与 push 出来的每一层共用同一套顶部处理（本页用不带标题的
+      // `TopBarArea`，因为顶行是搜索框而不是标题栏）。
       //
-      // 顶部具体怎么算已经交给 `TopBarArea`；底部不需要量：栏是 `MainView` 的
-      // `overlay`，不参与本页布局，所以内容区恒结束在安全区边界，缺的正好是
-      // 栏体 49pt（家指示条那段安全区本身已经让出来了）。写常量没有任何「猜」的成分。
+      // 顶部留白由系统安全区负责，`TopBarArea` 不补任何高度
+      // （补了就多空一行——上一版就是这么错的，见 `TopBar` 注释）。
+      //
+      // 底部不需要量：栏是 `MainView` 的 `overlay`，不参与本页布局，
+      // 所以内容区恒结束在安全区边界，缺的正好是栏体 49pt
+      // （家指示条那段安全区本身已经让出来了）。写常量没有任何「猜」的成分。
       let bottomDeficit = Metric.tabBarHeight
 
       VStack(spacing: 0) {
-        TopBarArea(pageTop: pageTop) {
+        TopBarArea {
           header
             .padding(.vertical, 8)
         }
@@ -202,7 +202,6 @@ struct ShelfView: View {
         }
       }
       // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
-      .measurePageTop { pageTop = $0 }
       .background(Palette.canvas.ignoresSafeArea())
       // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
       // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，

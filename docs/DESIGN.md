@@ -932,28 +932,33 @@ let bottomDeficit = Metric.tabBarHeight                               // 一级�
 
 | 类型 | 职责 |
 |---|---|
-| `TopBar<Trailing>` | 一整条栏：返回箭头 + 居中标题 + 右侧自定义内容（阅读页是 `…` 菜单，「我」是主题图标） |
-| `TopBarArea<Content>` | 只负责「补顶边 + 铺画布色 + 可选发丝线」。书架页顶行是搜索框而不是标题栏，但它需要的顶边处理完全一样 |
+| `TopBar<Trailing>` | 一整条栏：返回箭头 + 居中标题 + 右侧自定义内容（阅读页是 `…` 菜单） |
+| `TopBarArea<Content>` | 只负责「铺画布色 + 可选发丝线」。书架页顶行是搜索框而不是标题栏，但它需要的底部处理完全一样 |
 
 两个开关按「内容与栏是否同色」而不是按页面分：
 
 - `showsHairline`：栏底发丝线。阅读路径上正文纸色与 canvas 不同，必须画；「我」页栏下就是同色 canvas，画了反而是一条无源头的分割线。默认 `true`，需要的地方显式关。
 - `title` 为空时依然保留 44pt 栏高：早先曾让空标题把整条栏压成 0（当时服务书架），但那样会把右侧操作按钮一起挤掉；书架现在走 `TopBarArea`，这个特例没有使用者了。
 
-#### `pageTop`：用几何不变量，不用 inset 语义量
+#### 顶部留白：一个像素都不补（这是第二次修正，2026-12-15 深夜）
 
-`TopBar` 需要知道「页面顶边实际落在屏幕的哪个 y」才能补出状态栏那一段。
+上面那版用 `pageTop` / `measurePageTop` 补差额，上线后**每一页顶部都空出一行**。在 iPhone 17 模拟器上量出真数字才看清两个错：
 
-**不用 `geo.safeAreaInsets.top`**：那个值有「已经扣掉多少」的语义。页面被容器内缩时它是 0、没被内缩时是 44，而**两种情况内容都已经在正确位置**，相减会把正常情况也补一遍（双倍留白）。§12.11 的 `max(0, …)` 只是把这个错误盖住了，没有消除它。
+**错误一：量错了对象。** 实测 `minY = 0`、`safeAreaInsets.top = 0`。原因是测量挂在 `.background(Palette.canvas.ignoresSafeArea())` 那个视图上，`ignoresSafeArea` 把它撑成了全屏，它自己的 `minY` 恒为 0——读不到页面内容的位置，读的是屏幕顶。
 
-改用几何不变量：`frame(in: .global).minY`。
+**错误二：前提本身不成立。** SwiftUI 早就把 `NavigationView` 里的内容正确摆到状态栏下方了。把 `topDeficit` 强制改成 0 后截图验证：搜索框老老实实落在状态栏下面，没有被压住。系统让位是默认行为，我们不需要、也不该再补。
 
-- 页面被摆在状态栏下面 → `minY` = 44 → 差额 0；
-- 页面被摆在 y = 0 → `minY` = 0 → 差额 = 状态栏高度（44/59）。
+于是 `62 - 0 = 62`，在系统已经让出的 62pt 上又补了一遍——这一行空白就是这么来的。
 
-这个量**稳定**：给 `TopBar` 加 padding 只移动子视图，不移动根视图的 frame，所以不存在「补了之后又欠」的来回震荡。
+**最终规则：顶部留白由系统安全区负责，`TopBarArea` 一个像素都不补。** 它只剩两件事：铺画布色、可选发丝线。`pageTop` 参数、`measurePageTop`、`PageTopKey` 全部删除。
 
-实现走 `PreferenceKey`（`measurePageTop`），挂在 `background` 上——不参与布局，不会「测量影响被测量对象」。
+> 教训：**先量，再改**。这次连错两版都是因为拿「应该怎样」推「实际怎样」——如果第一版就先在模拟器里打一行数字出来，这个 bug 根本不会存在。iOS 15 那个「导航栏被摆到 y = 0」的旧结论在 iPhone 17 / iOS 27 上也不复现，它只对当时那台设备成立。
+
+#### 「我」页的大标题与主题按钮要对齐
+
+原先是「`TopBar` 只放主题按钮（标题参数传空）+ 大标题作为内容随 `ScrollView` 滚」。两者归**两层布局**管，于是基线不在一条线上：大标题 34pt 粗体、按钮是 17pt 图标装在 44pt 方框里，两边的「行高中心」差好几像素，看上去一个偏高一个偏低。
+
+改成**只留一层** `HStack(alignment: .center)`：`frame(height: 44)` 与其它页 `TopBar` 同高（切 tab 时内容不跳），两个元素因 `.center` 对齐而天然共用中轴。右侧少让 10pt（40pt 图标框有内白，同用 20pt 会让图标看上去往里缩）。
 
 #### 侧滑返回必须自己接
 
@@ -973,19 +978,19 @@ let bottomDeficit = Metric.tabBarHeight                               // 一级�
 
 | 文件 | 改动 |
 |---|---|
-| `Views/TopBar.swift` | **新增**。`TopBar` / `TopBarArea` / `measurePageTop` / `SwipeBackEnabler` / `enablesSwipeBack()` |
+| `Views/TopBar.swift` | **新增**。`TopBar` / `TopBarArea` / `SwipeBackEnabler` / `enablesSwipeBack()` |
 | `Views/ShelfView.swift` | 头部改用 `TopBarArea`；去掉 `GeometryReader { geo in }` 的 inset 计算 |
 | `Views/BookDetailView.swift` | `VStack { TopBar; ScrollView }`；去掉 `.navigationTitle` / `.navigationBarHidden(false)` |
 | `Views/ChapterListView.swift` | 同上 |
 | `Views/ReaderView.swift` | 同上；`ToolbarItem` 菜单抽成 `private var menu` |
 | `Views/SearchView.swift` | 同上 |
-| `Views/MainView.swift` | `MeView` 改用 `TopBar` + 自绘大标题 + `themeMenu` |
+| `Views/MainView.swift` | `MeView` 大标题与 `themeMenu` 同一层 `HStack(alignment: .center)` 排 |
 | `Views/SettingsView.swift` | 删 `themeSection` 与 `appearance` |
 | `scripts/typecheck/UIKit.swift` | 补 `UIResponder` / `UINavigationController` / `UIGestureRecognizer` / `UIGestureRecognizerDelegate` / `UIView.window` / `didMoveToWindow` |
 
 #### 一条规则取代两条
 
-改完之后全 App 只有一句话：**页面内容从状态栏下面开始，差额由 `TopBarArea` 算**。
+改完之后全 App 只有一句话：**页面内容从状态栏下面开始——那是系统安全区给的，我们不补也不抢**。
 
 「系统导航栏该不该显示」这个开关不再存在，所以也不会再出现「根页隐藏把隐藏态带给 push 目标」「某一层忘了写 `.navigationBarHidden(false)`」这类问题。
 

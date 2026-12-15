@@ -20,23 +20,26 @@ import UIKit
 /// 推到阅读路径上，`UINavigationBar` 就彻底退出布局：位置、背景、留白全归我们，
 /// 也就不存在「系统把它摆在哪」这个变量了。
 ///
-/// ## `pageTop`：为什么不是读 `safeAreaInsets`
+/// ## 为什么不补状态栏高度（这里曾经错过一次）
 ///
-/// `TopBar` 需要知道「页面顶边实际落在屏幕的哪个 y」才能补出状态栏那一段。
-/// 不用 `geo.safeAreaInsets.top`：那个值有「已经扣掉多少」的语义，
-/// 页面被容器内缩时它是 0、没被内缩时是 44，而两种情况内容都**已经在正确位置**，
-/// 相减会把正常情况也补一遍（双倍留白）。
+/// 上一版的做法是「量页面根视图的全局 `minY`，再补 `状态栏高 - minY`」，
+/// 结果**每页顶部都空出一行**。实测（iPhone 17 模拟器，状态栏 62pt）
+/// 量到的是 `minY = 0`、`safeAreaInsets.top = 0`，于是差额算成 62，
+/// 在系统已经让出的那 62pt 上又补了一遍。
 ///
-/// 改用几何不变量：根视图的 `frame(in: .global).minY`。
-/// - 页面被摆在状态栏下面 → minY = 44 → 差额 0；
-/// - 页面被摆在 y = 0（iOS 15 那个 bug）→ minY = 0 → 差额 = 状态栏高度。
+/// 两个错叠在一起：
 ///
-/// 这个量稳定：给 `TopBar` 加 padding 只移动子视图，不会移动根视图的 frame，
-/// 所以不存在「补了之后又欠」的来回震荡。
+/// 1. **量错了对象**。测量挂在 `.background(Palette.canvas.ignoresSafeArea())`
+///    那个视图上，`ignoresSafeArea` 把它撑成了全屏，它的 `minY` 恒为 0，
+///    根本读不到页面内容的位置。
+/// 2. **前提本身不成立**。`SwiftUI` 早就把 `NavigationView` 里的内容
+///    正确摆到状态栏下方了（把差额强制改成 0 后截图验证：搜索框老老实实
+///    落在状态栏下面）。系统让位是默认行为，我们不需要、也不该再补。
+///
+/// 结论：**顶部留白由系统安全区负责，我们一个像素都不补**。
+/// `TopBarArea` 只做「铺画布色 + 可选发丝线」两件事。
 struct TopBar<Trailing: View>: View {
   let title: String
-  /// 页面根视图的实际顶边位置（全局坐标）。见类型注释。
-  let pageTop: CGFloat
   var showsBack: Bool = true
   /// 栏底是否画一条发丝线。内容与栏同色时（「我」页）关掉，
   /// 否则会在顶部割出一条没有原因的线。
@@ -48,13 +51,11 @@ struct TopBar<Trailing: View>: View {
   /// 调用侧写 `{ Menu { … } }` 时就会报「不能把闭包转成 View」。
   init(
     title: String,
-    pageTop: CGFloat,
     showsBack: Bool = true,
     showsHairline: Bool = true,
     @ViewBuilder trailing: @escaping () -> Trailing
   ) {
     self.title = title
-    self.pageTop = pageTop
     self.showsBack = showsBack
     self.showsHairline = showsHairline
     self.trailing = trailing
@@ -63,10 +64,10 @@ struct TopBar<Trailing: View>: View {
   @Environment(\.dismiss) private var dismiss
 
   /// 栏体高度。44pt 与系统导航栏一致，转场时视觉上不会跳。
-  private static var barHeight: CGFloat { 44 }
+  static var barHeight: CGFloat { 44 }
 
   var body: some View {
-    TopBarArea(pageTop: pageTop, showsHairline: showsHairline) {
+    TopBarArea(showsHairline: showsHairline) {
       HStack(spacing: 8) {
         if showsBack {
           Button {
@@ -88,7 +89,7 @@ struct TopBar<Trailing: View>: View {
       .frame(height: Self.barHeight)
       // 标题居中压在整条栏上：两侧按钮宽度不等时不至于把标题挤偏。
       // `allowsHitTesting(false)` 是必须的，否则文字会吃掉左右两侧按钮的点击。
-      // 标题为空时（「我」页：大标题在内容里随滚动走，顶栏只放主题按钮）
+      // 标题为空时（「我」页：大标题与主题按钮同一行，由页面自己排）
       // 整条栏仍保留 44pt：压成 0 会把右侧按钮一起挤掉。
       .overlay {
         Text(title)
@@ -104,33 +105,24 @@ struct TopBar<Trailing: View>: View {
   }
 }
 
-/// 顶部安全区容器：**把页面内容摆到状态栏下面**，并铺上画布色。
+/// 顶部区域容器：铺画布色，可选一条栏底发丝线。
 ///
 /// 拆出这一层是为了书架页：它的顶行是搜索框而不是标题栏，
-/// 但需要的「补顶边 + 铺底色」与 `TopBar` 完全一样。
-/// 两处共用同一个 `topDeficit` 算法，就不可能出现「这页对了那页错」。
+/// 但需要的「铺底色 + 发丝线」与 `TopBar` 完全一样。
+///
+/// **它不补任何顶部留白**——理由见 `TopBar` 的类型注释：
+/// 系统安全区已经把内容让到状态栏下面了，再补就是双倍。
 struct TopBarArea<Content: View>: View {
-  let pageTop: CGFloat
   let showsHairline: Bool
   let content: () -> Content
 
-  init(pageTop: CGFloat, showsHairline: Bool = false, @ViewBuilder content: @escaping () -> Content) {
-    self.pageTop = pageTop
+  init(showsHairline: Bool = false, @ViewBuilder content: @escaping () -> Content) {
     self.showsHairline = showsHairline
     self.content = content
   }
 
-  /// 需要补出来的状态栏高度。`max(0, …)` 保证只补不叠；
-  /// `max(pageTop, 0)` 把转场中可能出现的负值（页面还在屏幕外）当 0 处理，
-  /// 否则推动画期间栏高会抖动一下。
-  private var topDeficit: CGFloat {
-    let settled = max(pageTop, 0)
-    return max(0, WindowSafeArea.topInset - settled)
-  }
-
   var body: some View {
     content()
-      .padding(.top, topDeficit)
       .background(Palette.canvas)
       .overlay(alignment: .bottom) {
         // 与系统栏同样的发丝线：阅读页的纸是纯白/纯黑，和 canvas 不同色，
@@ -146,38 +138,12 @@ struct TopBarArea<Content: View>: View {
 }
 
 extension TopBar where Trailing == EmptyView {
-  init(title: String, pageTop: CGFloat, showsBack: Bool = true, showsHairline: Bool = true) {
+  init(title: String, showsBack: Bool = true, showsHairline: Bool = true) {
     self.init(
       title: title,
-      pageTop: pageTop,
       showsBack: showsBack,
       showsHairline: showsHairline
     ) { EmptyView() }
-  }
-}
-// MARK: - 顶边测量
-
-private struct PageTopKey: PreferenceKey {
-  static var defaultValue: CGFloat = 0
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-    value = nextValue()
-  }
-}
-
-extension View {
-  /// 报告本视图顶边的全局 y。给 `TopBar` 的 `pageTop` 用。
-  ///
-  /// 挂在 `background` 上：不参与布局，也不会改变被测量视图的 frame
-  /// （否则就是「测量影响被测量对象」的自指）。
-  func measurePageTop(_ onChange: @escaping (CGFloat) -> Void) -> some View {
-    background(
-      GeometryReader { geo in
-        Color.clear.preference(key: PageTopKey.self, value: geo.frame(in: .global).minY)
-      }
-    )
-    .onPreferenceChange(PageTopKey.self) { value in
-      onChange(value)
-    }
   }
 }
 

@@ -40,14 +40,12 @@ struct ReaderView: View {
 
   /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
   @State private var sessionStart: Date?
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   var body: some View {
     // 顶栏自绘（`TopBar`）。阅读页是全 App 最不该被系统导航栏干扰的一页：
     // 正文从栏下第一像素开始铺纸色，栏的位置一旦由系统摆错，整页就错位。
     VStack(spacing: 0) {
-      TopBar(title: currentTitle.isEmpty ? entry.title : currentTitle, pageTop: pageTop) {
+      TopBar(title: currentTitle.isEmpty ? entry.title : currentTitle) {
         menu
       }
 
@@ -66,7 +64,6 @@ struct ReaderView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .measurePageTop { pageTop = $0 }
     // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
     .navigationBarHidden(true)
     .enablesSwipeBack()

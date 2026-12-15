@@ -24,13 +24,11 @@ struct SearchView: View {
   /// 同样的恒定链接：结果行在 `List` 里，点进阅读页后 `onAppear` 写阅读进度
   /// 会让 `List` 重绘，`NavigationLink` 身份一变就被弹回搜索页（问题 #4）。
   @State private var route: ReaderEntry?
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
-      TopBar(title: "搜索", pageTop: pageTop)
+      TopBar(title: "搜索")
 
       // `searchBar` 自带左右边距（它是从旧结构搬过来的），这里不再叠一层。
       searchBar
@@ -102,7 +100,6 @@ struct SearchView: View {
         .listStyle(.insetGrouped)
       }
     }
-    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { entry in
       ReaderView(entry: entry)

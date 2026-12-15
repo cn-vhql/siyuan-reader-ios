@@ -29,8 +29,6 @@ struct ChapterListView: View {
 
   /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
   @State private var route: ReaderEntry?
-  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
-  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   private var entries: [ShelfNode.TocItem] { root?.toc() ?? [] }
 
@@ -41,7 +39,7 @@ struct ChapterListView: View {
     // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`。
     // 顶栏自绘（`TopBar`），系统 `UINavigationBar` 不参与布局，理由见 `TopBar` 的注释。
     VStack(spacing: 0) {
-      TopBar(title: root?.title ?? notebookName, pageTop: pageTop)
+      TopBar(title: root?.title ?? notebookName)
 
       Group {
         if root == nil {
@@ -78,7 +76,6 @@ struct ChapterListView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { entry in
       ReaderView(entry: entry)
