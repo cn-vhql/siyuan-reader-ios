@@ -908,6 +908,87 @@ let bottomDeficit = Metric.tabBarHeight                               // 一级�
 
 **为什么还要留一个 `GeometryReader`**：顶部差额必须读**页面实际报的** inset，那是只有 `GeometryReader` 能给的值；`WindowSafeArea` 给的是屏幕级的真值，两者相减才是「这一页缺多少」。
 
+> ⚠️ **本节的顶部修法已被 §12.12 推翻（2026-12-15）。** 「补差额」的推理是对的，但它假设「页面的安全区报得不准」。实测真正的原因在更下游：iOS 15 的导航控制器把 `UINavigationBar` 本身摆到了 y = 0，那不是任何 padding 能修正的。底部结论（`overlay` + 常量）仍然成立、未改动。
+
+---
+
+### 12.12 顶部改为自绘 `TopBar`，系统导航栏彻底退出布局（2026-12-15 补，推翻 §12.11 的顶部部分）
+
+**症状**：扉页 / 目录 / 正文三层的导航栏仍然压在状态栏下。§12.11 的「补差额」修法上线后**依旧存在**。
+
+#### 根因不在内容，在导航控制器
+
+§12.11 假设「页面自报的安全区不准，补回来就好」。但那条假设没解释一件事：补差额的计算本身是对的（量出来的缺口确实是 44/59），补完栏还是压在状态栏下。
+
+真正的原因是**根页`.navigationBarHidden(true)` + push 目标 `.navigationBarHidden(false)` 这套组合在 iOS 15 上的行为缺陷**：导航控制器在「隐藏 → 显示」的切换中把 `UINavigationBar` 摆到了 **y = 0**。栏里的标题和返回箭头就直接压在状态栏上，而**栏的背景色块也从屏幕顶边开始**。
+
+这是 `UINavigationController` 内部子视图的位置，我们在 SwiftUI 层能做的只有 `additionalSafeAreaInsets` 这类侧面手段——而它们又会反过来影响布局（§12.11 的两轮连环 bug 就是这么来的）。
+
+#### 决定：不用它了
+
+书架页的头部（搜索框 + 设置按钮）**从一开始就是自绘的，从来没有出过这个问题**。把同一套做法推到阅读路径上，`UINavigationBar` 就彻底不参与布局：位置、背景、留白全归我们。也就不存在「系统把它摆在哪」这个变量了。
+
+新增 `SiYuanReader/Views/TopBar.swift`，两个类型：
+
+| 类型 | 职责 |
+|---|---|
+| `TopBar<Trailing>` | 一整条栏：返回箭头 + 居中标题 + 右侧自定义内容（阅读页是 `…` 菜单，「我」是主题图标） |
+| `TopBarArea<Content>` | 只负责「补顶边 + 铺画布色 + 可选发丝线」。书架页顶行是搜索框而不是标题栏，但它需要的顶边处理完全一样 |
+
+两个开关按「内容与栏是否同色」而不是按页面分：
+
+- `showsHairline`：栏底发丝线。阅读路径上正文纸色与 canvas 不同，必须画；「我」页栏下就是同色 canvas，画了反而是一条无源头的分割线。默认 `true`，需要的地方显式关。
+- `title` 为空时依然保留 44pt 栏高：早先曾让空标题把整条栏压成 0（当时服务书架），但那样会把右侧操作按钮一起挤掉；书架现在走 `TopBarArea`，这个特例没有使用者了。
+
+#### `pageTop`：用几何不变量，不用 inset 语义量
+
+`TopBar` 需要知道「页面顶边实际落在屏幕的哪个 y」才能补出状态栏那一段。
+
+**不用 `geo.safeAreaInsets.top`**：那个值有「已经扣掉多少」的语义。页面被容器内缩时它是 0、没被内缩时是 44，而**两种情况内容都已经在正确位置**，相减会把正常情况也补一遍（双倍留白）。§12.11 的 `max(0, …)` 只是把这个错误盖住了，没有消除它。
+
+改用几何不变量：`frame(in: .global).minY`。
+
+- 页面被摆在状态栏下面 → `minY` = 44 → 差额 0；
+- 页面被摆在 y = 0 → `minY` = 0 → 差额 = 状态栏高度（44/59）。
+
+这个量**稳定**：给 `TopBar` 加 padding 只移动子视图，不移动根视图的 frame，所以不存在「补了之后又欠」的来回震荡。
+
+实现走 `PreferenceKey`（`measurePageTop`），挂在 `background` 上——不参与布局，不会「测量影响被测量对象」。
+
+#### 侧滑返回必须自己接
+
+导航栏隐藏后，`interactivePopGestureRecognizer` 的行为不可靠：iOS 15 实测两种都有——有时被关掉（手势丢失），有时留着 enabled 但在**根页**也会 begin（把导航栈拖成半开、界面卡死）。
+
+所以 `SwipeBackEnabler` **总是**接管：沿响应链找到 `UINavigationController`，替换 `interactivePopGestureRecognizer.delegate`，给一个 `viewControllers.count > 1` 的 `shouldBegin` 守卫。这是隐藏导航栏场景下被反复使用的标准做法。
+
+它用 `UIViewRepresentable` + 零尺寸探针视图（`didMoveToWindow` → 延迟一拍 → 沿 responder 链找 nav controller），而不是 `UIViewControllerRepresentable`——往不属于我们的层级里塞一个 `UIViewController`，在 iOS 15 的 `NavigationView` 里是不必要且不可控的（它也会被参与导航栈查询）。
+
+#### 顺带：主题切换移到「我」tab 右上角
+
+原来的入口在 `SettingsView`（「我」→ 设置 → 外观 → 三选一），两层进去。现在「我」页右上角一个图标点开就是三选一 `Menu`。
+
+用 `Menu` 而不是「点一下循环切」：循环切换无法表达「当前是哪个」，而这是个持久偏好，用户需要知道自己在哪一档。
+
+`SettingsView` 的 `themeSection` 已删除（连带 `/siyuan-reader-ios/SiYuanReader/Views/SettingsView.swift` 里的 `appearance` 属性）。
+
+| 文件 | 改动 |
+|---|---|
+| `Views/TopBar.swift` | **新增**。`TopBar` / `TopBarArea` / `measurePageTop` / `SwipeBackEnabler` / `enablesSwipeBack()` |
+| `Views/ShelfView.swift` | 头部改用 `TopBarArea`；去掉 `GeometryReader { geo in }` 的 inset 计算 |
+| `Views/BookDetailView.swift` | `VStack { TopBar; ScrollView }`；去掉 `.navigationTitle` / `.navigationBarHidden(false)` |
+| `Views/ChapterListView.swift` | 同上 |
+| `Views/ReaderView.swift` | 同上；`ToolbarItem` 菜单抽成 `private var menu` |
+| `Views/SearchView.swift` | 同上 |
+| `Views/MainView.swift` | `MeView` 改用 `TopBar` + 自绘大标题 + `themeMenu` |
+| `Views/SettingsView.swift` | 删 `themeSection` 与 `appearance` |
+| `scripts/typecheck/UIKit.swift` | 补 `UIResponder` / `UINavigationController` / `UIGestureRecognizer` / `UIGestureRecognizerDelegate` / `UIView.window` / `didMoveToWindow` |
+
+#### 一条规则取代两条
+
+改完之后全 App 只有一句话：**页面内容从状态栏下面开始，差额由 `TopBarArea` 算**。
+
+「系统导航栏该不该显示」这个开关不再存在，所以也不会再出现「根页隐藏把隐藏态带给 push 目标」「某一层忘了写 `.navigationBarHidden(false)`」这类问题。
+
 ---
 
 ## 13. 已删除的写能力（存档，供将来参考）

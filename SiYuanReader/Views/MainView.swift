@@ -89,26 +89,49 @@ struct MeView: View {
   @EnvironmentObject private var state: AppState
   @StateObject private var progress = ReadingProgress.shared
   @State private var showSettings = false
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
+  @ObservedObject private var appearance = AppearanceStore.shared
 
   var body: some View {
     NavigationView {
       // 背景走 `.background()` 而不是 ZStack 兄弟节点，理由同 `ShelfView`：
       // 一个 `.ignoresSafeArea()` 的兄弟节点会把 ZStack 撑成全屏框，
       // 其余内容的安全区随之失效（大标题会被状态栏压住）。
-      ScrollView {
-        VStack(spacing: 0) {
-          statsBlock
-          libraryBlock
-          aboutBlock
+      //
+      // 顶栏也是自绘的：标题 + 右上角主题切换。系统大标题栏一旦被 iOS 15
+      // 摆错位置，整页从第一屏就错位，而这一页的头部本来就只有两个元素。
+      VStack(spacing: 0) {
+        // 标题留空：这一页用大标题（与系统 large title 的观感一致），
+        // 标题本身作为内容的一部分随滚动走，顶栏只放右上角的主题切换。
+        // 不画发丝线：栏下就是同色的 canvas，画一条线只是无源头的分割。
+        TopBar(title: "", pageTop: pageTop, showsBack: false, showsHairline: false) {
+          themeMenu
         }
-        // 显式让出底部栏（栏是 `MainView` 的 overlay，不参与本页布局）。
-        // 用常量而不是 `safeAreaInset`：iOS 15 的 `NavigationView` 不保证把
-        // 外层 inset 透传进来，靠它就会变成「有时被盖住」。
-        .padding(.bottom, 30 + Metric.tabBarHeight)
+
+        ScrollView {
+          VStack(spacing: 0) {
+            Text("我")
+              .font(.system(size: 34, weight: .bold))
+              .foregroundColor(Palette.textPrimary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, Metric.sideMargin)
+              .padding(.top, 4)
+              .padding(.bottom, 6)
+
+            statsBlock
+            libraryBlock
+            aboutBlock
+          }
+          // 显式让出底部栏（栏是 `MainView` 的 overlay，不参与本页布局）。
+          // 用常量而不是 `safeAreaInset`：iOS 15 的 `NavigationView` 不保证把
+          // 外层 inset 透传进来，靠它就会变成「有时被盖住」。
+          .padding(.bottom, 30 + Metric.tabBarHeight)
+        }
       }
+      .measurePageTop { pageTop = $0 }
       .background(Palette.canvas.ignoresSafeArea())
-      .navigationTitle("我")
-      .navigationBarTitleDisplayMode(.large)
+      .navigationBarHidden(true)
       .sheet(isPresented: $showSettings) {
         SettingsView().environmentObject(state)
       }
@@ -116,6 +139,37 @@ struct MeView: View {
       .tracksReadingProgress()
     }
     .navigationViewStyle(.stack)
+  }
+
+  // MARK: - 主题切换
+
+  /// 右上角主题切换。三选一直接选，不再进设置页。
+  ///
+  /// 用 `Menu` 而不是点一下循环：循环切换无法表达「当前是哪个」，
+  /// 而这是个持久偏好，用户需要知道自己在哪一档。
+  private var themeMenu: some View {
+    Menu {
+      ForEach(AppearanceStore.Mode.allCases) { mode in
+        Button {
+          // 直接赋值：`didSet` 负责落盘，`@Published` 负责重绘。
+          // 不加动画——`overrideUserInterfaceStyle` 的切换本身就是整窗换色，
+          // 再叠一层 `withAnimation` 只会让中间帧变成两套配色混在一起。
+          appearance.mode = mode
+        } label: {
+          Label(
+            mode.label,
+            systemImage: appearance.mode == mode ? "checkmark" : mode.symbol
+          )
+        }
+      }
+    } label: {
+      Image(systemName: appearance.mode.symbol)
+        .font(.system(size: 17))
+        .foregroundColor(Palette.textPrimary)
+        .frame(width: 40, height: 44)
+        .contentShape(Rectangle())
+    }
+    .accessibilityLabel("主题：\(appearance.mode.label)")
   }
 
   // MARK: - 统计

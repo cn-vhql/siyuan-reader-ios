@@ -29,6 +29,8 @@ struct ChapterListView: View {
 
   /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
   @State private var route: ReaderEntry?
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   private var entries: [ShelfNode.TocItem] { root?.toc() ?? [] }
 
@@ -37,46 +39,53 @@ struct ChapterListView: View {
 
   var body: some View {
     // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`。
-    Group {
-      if root == nil {
-        Text("目录不可用")
-          .font(Typo.body)
-          .foregroundColor(Palette.textSecondary)
-      } else if entries.isEmpty {
-        Text("这本书还没有可读的章节")
-          .font(Typo.body)
-          .foregroundColor(Palette.textSecondary)
-      } else {
-        List {
-          ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-            // 卷行不可点：点进去只有一串书名链接。它只需要在目录里可见。
-            let content = entry.isVolume
-              ? AnyView(volumeRow(entry.node, depth: entry.depth))
-              : AnyView(
-                  Button {
-                    route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
-                  } label: {
-                    row(number: entry.number ?? 0, node: entry.node, depth: entry.depth)
-                  }
-                  .buttonStyle(.plain)
-                )
+    // 顶栏自绘（`TopBar`），系统 `UINavigationBar` 不参与布局，理由见 `TopBar` 的注释。
+    VStack(spacing: 0) {
+      TopBar(title: root?.title ?? notebookName, pageTop: pageTop)
 
-            content
-              .listRowBackground(entry.isVolume ? Palette.canvas : Palette.surface)
-              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-              .listRowSeparatorTint(entry.isVolume ? Color.clear : Palette.hairline)
+      Group {
+        if root == nil {
+          Text("目录不可用")
+            .font(Typo.body)
+            .foregroundColor(Palette.textSecondary)
+        } else if entries.isEmpty {
+          Text("这本书还没有可读的章节")
+            .font(Typo.body)
+            .foregroundColor(Palette.textSecondary)
+        } else {
+          List {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+              // 卷行不可点：点进去只有一串书名链接。它只需要在目录里可见。
+              let content = entry.isVolume
+                ? AnyView(volumeRow(entry.node, depth: entry.depth))
+                : AnyView(
+                    Button {
+                      route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
+                    } label: {
+                      row(number: entry.number ?? 0, node: entry.node, depth: entry.depth)
+                    }
+                    .buttonStyle(.plain)
+                  )
+
+              content
+                .listRowBackground(entry.isVolume ? Palette.canvas : Palette.surface)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowSeparatorTint(entry.isVolume ? Color.clear : Palette.hairline)
+            }
           }
+          .listStyle(.plain)
         }
-        .listStyle(.plain)
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { entry in
       ReaderView(entry: entry)
     }
-    .navigationTitle(root?.title ?? notebookName)
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
+    .navigationBarHidden(true)
+    .enablesSwipeBack()
     // 进到扉页起就收掉底部 tab：从这里往下全是「阅读」上下文，
     // 底部书架/我 两个 tab 在这条路径上没有任何意义，反而是误触源。
     .hidesTabBar()

@@ -24,10 +24,15 @@ struct SearchView: View {
   /// 同样的恒定链接：结果行在 `List` 里，点进阅读页后 `onAppear` 写阅读进度
   /// 会让 `List` 重绘，`NavigationLink` 身份一变就被弹回搜索页（问题 #4）。
   @State private var route: ReaderEntry?
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
+      TopBar(title: "搜索", pageTop: pageTop)
+
+      // `searchBar` 自带左右边距（它是从旧结构搬过来的），这里不再叠一层。
       searchBar
 
       if isSearching && blocks.isEmpty {
@@ -97,15 +102,14 @@ struct SearchView: View {
         .listStyle(.insetGrouped)
       }
     }
+    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { entry in
       ReaderView(entry: entry)
     }
-    .navigationTitle("搜索")
-    .navigationBarTitleDisplayMode(.inline)
-    // 书架的根视图把导航栏隐藏了（头部搜索框是自定义的），
-    // 每一层 push 目标都必须显式声明要栏，否则 iOS 15 会把隐藏态带下来。
-    .navigationBarHidden(false)
+    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
+    .navigationBarHidden(true)
+    .enablesSwipeBack()
     .hidesTabBar()
     // 进来直接唤起键盘：用户点搜索框就是为了打字，多一次点击没有理由
     .onAppear { focused = true }

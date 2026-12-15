@@ -40,66 +40,37 @@ struct ReaderView: View {
 
   /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
   @State private var sessionStart: Date?
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   var body: some View {
-    Group {
-      // 顺序即优先级：错误 > 正文 > 加载中。
-      // 错误必须优先于 payload，否则跳转失败时旧正文仍在，
-      // 用户看到的是上一篇文章而没有任何失败提示。
-      if let errorText {
-        errorView(errorText)
-      } else if let payload, let api = state.api {
-        readerContent(api: api, payload: payload)
-      } else {
-        ProgressView("加载文档…")
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+    // 顶栏自绘（`TopBar`）。阅读页是全 App 最不该被系统导航栏干扰的一页：
+    // 正文从栏下第一像素开始铺纸色，栏的位置一旦由系统摆错，整页就错位。
+    VStack(spacing: 0) {
+      TopBar(title: currentTitle.isEmpty ? entry.title : currentTitle, pageTop: pageTop) {
+        menu
       }
-    }
-    .navigationTitle(currentTitle.isEmpty ? entry.title : currentTitle)
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
-    .hidesTabBar()
-    .toolbar {
-      ToolbarItem(placement: .navigationBarTrailing) {
-        Menu {
-          // 文档内跳转是「就地换正文」，系统返回箭头只会退回目录，
-          // 所以这里单独提供阅读历史回退。
-          if !history.isEmpty {
-            Button {
-              goBackInHistory()
-            } label: {
-              Label("返回上一篇（\(history.count)）", systemImage: "chevron.backward")
-            }
-            Divider()
-          }
 
-          Button {
-            if let payload { UIPasteboard.general.string = payload.markdown }
-            showToast("已复制 Markdown")
-          } label: {
-            Label("复制 Markdown", systemImage: "doc.on.doc")
-          }
-
-          if let server = state.server {
-            Button {
-              let docId = currentDocId ?? entry.docId
-              let url = server.baseURL.appendingPathComponent("blocks/\(docId)")
-              UIApplication.shared.open(url)
-            } label: {
-              Label("在浏览器中打开", systemImage: "safari")
-            }
-          }
-
-          Button {
-            Task { await load(docId: currentDocId ?? entry.docId) }
-          } label: {
-            Label("重新加载", systemImage: "arrow.clockwise")
-          }
-        } label: {
-          Image(systemName: "ellipsis.circle")
+      Group {
+        // 顺序即优先级：错误 > 正文 > 加载中。
+        // 错误必须优先于 payload，否则跳转失败时旧正文仍在，
+        // 用户看到的是上一篇文章而没有任何失败提示。
+        if let errorText {
+          errorView(errorText)
+        } else if let payload, let api = state.api {
+          readerContent(api: api, payload: payload)
+        } else {
+          ProgressView("加载文档…")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .measurePageTop { pageTop = $0 }
+    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
+    .navigationBarHidden(true)
+    .enablesSwipeBack()
+    .hidesTabBar()
     .overlay(alignment: .bottom) {
       if let toast {
         Text(toast)
@@ -143,6 +114,52 @@ struct ReaderView: View {
   }
 
   // MARK: - 子视图
+
+  /// 右上角菜单。以前是 `ToolbarItem`；顶栏自绘之后就是一个普通 `Menu`，
+  /// 内容不变（少了一个"系统栏位置"的变量）。
+  private var menu: some View {
+    Menu {
+      // 文档内跳转是「就地换正文」，系统返回箭头只会退回目录，
+      // 所以这里单独提供阅读历史回退。
+      if !history.isEmpty {
+        Button {
+          goBackInHistory()
+        } label: {
+          Label("返回上一篇（\(history.count)）", systemImage: "chevron.backward")
+        }
+        Divider()
+      }
+
+      Button {
+        if let payload { UIPasteboard.general.string = payload.markdown }
+        showToast("已复制 Markdown")
+      } label: {
+        Label("复制 Markdown", systemImage: "doc.on.doc")
+      }
+
+      if let server = state.server {
+        Button {
+          let docId = currentDocId ?? entry.docId
+          let url = server.baseURL.appendingPathComponent("blocks/\(docId)")
+          UIApplication.shared.open(url)
+        } label: {
+          Label("在浏览器中打开", systemImage: "safari")
+        }
+      }
+
+      Button {
+        Task { await load(docId: currentDocId ?? entry.docId) }
+      } label: {
+        Label("重新加载", systemImage: "arrow.clockwise")
+      }
+    } label: {
+      Image(systemName: "ellipsis.circle")
+        .font(.system(size: 17))
+        .foregroundColor(Palette.textPrimary)
+        .frame(width: 40, height: 44)
+        .contentShape(Rectangle())
+    }
+  }
 
   /// 「下一篇」条的高度。Swift 侧布局与 JS 侧底部留白必须用同一个数，
   /// 否则会出现「最后一行被条遮住」或「条下面多一截空白」。

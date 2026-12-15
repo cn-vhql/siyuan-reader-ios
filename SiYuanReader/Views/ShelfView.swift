@@ -30,6 +30,8 @@ struct ShelfView: View {
   /// 改成「格子只发按钮事件 → 根视图一个恒定链接」，路径就稳了。
   @State private var route: ShelfRoute?
   @State private var showSettings = false
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   /// 一次 push 能去的地方。
   enum ShelfRoute: Hashable {
@@ -139,83 +141,68 @@ struct ShelfView: View {
       // 改法：背景**不进布局**。`.background()` 是修饰符，只画在背后、不参与
       // 兄弟布局，安全区原样传给内容。
       //
-      // ## 为什么顶部栏最终是「自己量安全区、只补差额」而不是 `safeAreaInset`
+      // ## 顶部为什么最终交给了自绘的顶部栏
       //
-      // `MainView` 把两个 `NavigationView` 叠在 `ZStack` 里用 `opacity` 切换
-      // （切走再切回要保住滚动位置，所以两页都常驻）。iOS 15 的
-      // `NavigationView` 在 `.navigationBarHidden(true)` 且被这样切换之后，
-      // 会把子视图的 top safe area 报成 **0**——于是挂在 `safeAreaInset(edge: .top)`
-      // 上的搜索栏贴到屏幕最上沿，钻进状态栏。表现就是「切到『我』再切回来」必现，
-      // 而冷启动时正常。
+      // 这一页曾用过 `safeAreaInset(edge: .top)`，也用过「量安全区只补差额」，
+      // 都治不好 iOS 15 上「导航栏钻进状态栏」——因为根因不在本页，而在
+      // `UINavigationBar` 被导航控制器摆到了 y = 0（详见 `TopBar` 的注释）。
+      // 现在本页与 push 出来的每一层共用同一套顶边处理（本页用不带标题的
+      // `TopBarArea`，因为顶行是搜索框而不是标题栏），顶部只剩一条规则：
+      // 「页面顶边到屏幕顶边差多少，就补多少」。
       //
-      // 第一版解法是在根内容上 `.ignoresSafeArea(.container, edges: .top)`、再用
-      // `WindowSafeArea.topInset` 硬补一个常量。**那是个代价很大的错**：
-      // `.ignoresSafeArea` 加在 NavigationView 的根内容上，那条「忽略」会顺着
-      // 内容容器往上走，整个导航栈都按 top = 0 摆放——于是这一栈里 push 出来的
-      // 扉页 / 目录 / 正文，**导航栏全被压在状态栏下**（它们共用这一个
-      // `NavigationView`，根内容的行为就是整栈的行为）。
-      //
-      // 现在改成**不动安全区，只补差额**：
-      // - 正常情况：`geo.safeAreaInsets.top` = 44/59/0，差额为 0，什么都不加；
-      // - 报 0 的情况：差额 = `WindowSafeArea.topInset`，补回状态栏高度。
-      // 两种情况的结果一模一样，而导航栈不受任何影响。
-      GeometryReader { geo in
-        // 只在「实际报的比真实值小」时补，永不叠加——所以修好了也不会变成双倍留白。
-        let topDeficit = max(0, WindowSafeArea.topInset - geo.safeAreaInsets.top)
-        // 底部不需要量：栏是 `MainView` 的 `overlay`，不参与本页布局，
-        // 所以内容区恒结束在安全区边界，缺的正好是栏体 49pt（家指示条那段
-        // 安全区本身已经让出来了）。这里写常量没有任何「猜」的成分。
-        let bottomDeficit = Metric.tabBarHeight
+      // 顶部具体怎么算已经交给 `TopBarArea`；底部不需要量：栏是 `MainView` 的
+      // `overlay`，不参与本页布局，所以内容区恒结束在安全区边界，缺的正好是
+      // 栏体 49pt（家指示条那段安全区本身已经让出来了）。写常量没有任何「猜」的成分。
+      let bottomDeficit = Metric.tabBarHeight
 
-        VStack(spacing: 0) {
+      VStack(spacing: 0) {
+        TopBarArea(pageTop: pageTop) {
           header
-            .padding(.top, topDeficit + 8)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .background(Palette.canvas)
+            .padding(.vertical, 8)
+        }
 
-          ScrollView {
-            // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
-            // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
-            // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
-            // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
-            // 懒加载交给每个分区内部的 LazyVGrid。
-            VStack(alignment: .leading, spacing: 0) {
-              chipRow
-              statCards
-              // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
-              //
-              // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
-              // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
-              // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
-              // 推荐就是在抢位置。
-              if filter == .all {
-                recommendation
-              }
-              shelves
+        ScrollView {
+          // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
+          // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
+          // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
+          // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
+          // 懒加载交给每个分区内部的 LazyVGrid。
+          VStack(alignment: .leading, spacing: 0) {
+            chipRow
+            statCards
+            // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
+            //
+            // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
+            // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
+            // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
+            // 推荐就是在抢位置。
+            if filter == .all {
+              recommendation
             }
-            // 末尾这一段是真让位，不是审美：最后一个分区的「查看全部」就在
-            // 内容底部，不让出来就被底部栏压住（§12.11）。
-            .padding(.bottom, 24 + bottomDeficit)
-            // 量内容宽度给混排用。挂在 background 上不参与布局，
-            // 也不会影响 ScrollView 的滚动行为。
-            .background(
-              GeometryReader { geo in
-                Color.clear.preference(key: WidthKey.self, value: geo.size.width)
-              }
-            )
+            shelves
           }
-          // 搜索/设置那一行在 VStack 里、滚动区外面，所以永远钉在顶部不动。
-          // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面。
-          // `refreshable` 仍然挂在 ScrollView 上，下拉手势不受影响。
-          .refreshable { await pullToRefresh() }
-          .onPreferenceChange(WidthKey.self) { width in
-            // 只在真正变化时写，避免滚动过程中反复触发状态更新。
-            if abs(width - contentWidth) > 0.5 { contentWidth = width }
-          }
+          // 末尾这一段是真让位，不是审美：最后一个分区的「查看全部」就在
+          // 内容底部，不让出来就被底部栏压住（§12.11）。
+          .padding(.bottom, 24 + bottomDeficit)
+          // 量内容宽度给混排用。挂在 background 上不参与布局，
+          // 也不会影响 ScrollView 的滚动行为。
+          .background(
+            GeometryReader { geo in
+              Color.clear.preference(key: WidthKey.self, value: geo.size.width)
+            }
+          )
+        }
+        // 搜索/设置那一行在 VStack 里、滚动区外面，所以永远钉在顶部不动。
+        // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面。
+        // `refreshable` 仍然挂在 ScrollView 上，下拉手势不受影响。
+        .refreshable { await pullToRefresh() }
+        .onPreferenceChange(WidthKey.self) { width in
+          // 只在真正变化时写，避免滚动过程中反复触发状态更新。
+          if abs(width - contentWidth) > 0.5 { contentWidth = width }
         }
       }
       // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
+      .measurePageTop { pageTop = $0 }
       .background(Palette.canvas.ignoresSafeArea())
       // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
       // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，
@@ -267,9 +254,9 @@ struct ShelfView: View {
           .background(Palette.surfaceMuted, in: Capsule())
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("设置")
     }
     .padding(.horizontal, Metric.sideMargin)
-    .padding(.top, 8)
   }
 
   // MARK: - 筛选 chip

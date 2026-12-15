@@ -13,6 +13,8 @@ struct BookDetailView: View {
   /// 扉页上到处都是 push（继续阅读 / 从第一章 / 目录 / 预览行），
   /// 全部走一个恒定链接——扉页也观察 `progress`，重绘同样会弹掉临时链接。
   @State private var route: DetailRoute?
+  /// 页面顶边在屏幕上的实际 y。`TopBar` 用它算要补多少状态栏高度。
+  @State private var pageTop: CGFloat = WindowSafeArea.topInset
 
   enum DetailRoute: Hashable {
     case reader(docId: String, title: String)
@@ -49,34 +51,43 @@ struct BookDetailView: View {
 
   var body: some View {
     // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`：
-    // `.ignoresSafeArea()` 的兄弟节点会把容器撑成全屏框，导航栏就贴到状态栏下。
-    ScrollView {
-      VStack(spacing: 0) {
-        coverBlock
+    // `.ignoresSafeArea()` 的兄弟节点会把容器撑成全屏框。
+    //
+    // 顶栏是自绘的（`TopBar`），所以这里不再有 `.navigationTitle` /
+    // `.navigationBarHidden(false)`：系统 `UINavigationBar` 彻底不参与布局，
+    // 也就不存在「iOS 15 把它摆到状态栏下面」那个问题（§12.12）。
+    VStack(spacing: 0) {
+      TopBar(title: book.notebookName, pageTop: pageTop)
 
-        Text(book.title)
-          .font(.system(size: 26, weight: .bold, design: .serif))
-          .foregroundColor(Palette.textPrimary)
-          .multilineTextAlignment(.center)
-          .padding(.horizontal, 40)
-          .padding(.top, 22)
+      ScrollView {
+        VStack(spacing: 0) {
+          coverBlock
 
-        metaRow
-          .padding(.top, 10)
+          Text(book.title)
+            .font(.system(size: 26, weight: .bold, design: .serif))
+            .foregroundColor(Palette.textPrimary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 40)
+            .padding(.top, 22)
 
-        primaryAction
-          .padding(.horizontal, Metric.sideMargin)
-          .padding(.top, 28)
+          metaRow
+            .padding(.top, 10)
 
-        secondaryActions
-          .padding(.horizontal, Metric.sideMargin)
-          .padding(.top, 12)
+          primaryAction
+            .padding(.horizontal, Metric.sideMargin)
+            .padding(.top, 28)
 
-        chapterPreview
-          .padding(.top, 32)
+          secondaryActions
+            .padding(.horizontal, Metric.sideMargin)
+            .padding(.top, 12)
+
+          chapterPreview
+            .padding(.top, 32)
+        }
+        .padding(.bottom, 40)
       }
-      .padding(.bottom, 40)
     }
+    .measurePageTop { pageTop = $0 }
     .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { route in
       switch route {
@@ -86,9 +97,10 @@ struct BookDetailView: View {
         ChapterListView(root: node, notebookName: book.notebookName)
       }
     }
-    .navigationTitle(book.notebookName)
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    // 整栈都不显示系统导航栏：一旦某一层要它，iOS 15 就会把它摆到
+    // 状态栏下面（§12.12）。
+    .navigationBarHidden(true)
+    .enablesSwipeBack()
     // 扉页就是一个阅读上下文。tab 栏在这一层没有用处，只会占掉底部的书名空间。
     .hidesTabBar()
     // 登记为 `ReadingProgress` 观察者。本页被目录盖住时关掉发布闸门，

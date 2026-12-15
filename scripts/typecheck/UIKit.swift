@@ -51,7 +51,11 @@ open class UINavigationBarAppearance: UITabBarAppearance {}
 /// 用在 `overrideUserInterfaceStyle` 上），混用会编译不过，所以桩里也分开声明。
 public enum UIUserInterfaceStyle { case unspecified, light, dark }
 
-open class UIView: NSObject {
+open class UIResponder: NSObject {
+  public var next: UIResponder? { nil }
+}
+
+open class UIView: UIResponder {
   public static func performWithoutAnimation(_ actionsWithoutAnimation: () -> Void) {
     actionsWithoutAnimation()
   }
@@ -62,6 +66,9 @@ open class UIView: NSObject {
   public var bounds: CGRect = .zero
   public var frame: CGRect = .zero
   public var superview: UIView?
+  /// `SwipeBackEnabler` 靠 `didMoveToWindow` 判断自己是否已上屏。
+  public var window: UIWindow? { nil }
+  open func didMoveToWindow() {}
   /// 真实签名：`UIEdgeInsets`（CoreGraphics 里没有，这里声明一个同形同名的）
   public var safeAreaInsets: UIEdgeInsets { UIEdgeInsets() }
 }
@@ -105,9 +112,35 @@ open class UIWindow: UIView {
   public var rootViewController: UIViewController?
 }
 
-open class UIViewController: NSObject {
+open class UIViewController: UIResponder {
   public var children: [UIViewController] { [] }
   public var presentedViewController: UIViewController?
+  /// 生命周期回调。`SwipeBackEnabler` 在 `viewDidAppear` 里接手势。
+  open func viewDidAppear(_ animated: Bool) {}
+  /// 沿响应链由 UIKit 填好。桩里恒为 nil，只参与类型检查。
+  public var navigationController: UINavigationController? { nil }
+}
+
+open class UINavigationController: UIViewController {
+  public var viewControllers: [UIViewController] { [] }
+  public var interactivePopGestureRecognizer: UIGestureRecognizer? { nil }
+}
+
+open class UIGestureRecognizer: NSObject {
+  public weak var delegate: UIGestureRecognizerDelegate?
+  public var isEnabled: Bool = true
+}
+
+/// 真 UIKit 里这是 `@objc optional` 的代理协议；桩里用 extension 默认实现
+/// 提供同名方法，效果等价（且允许实现方只覆写关心的方法）。
+public protocol UIGestureRecognizerDelegate: NSObjectProtocol {}
+
+public extension UIGestureRecognizerDelegate {
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { true }
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool { false }
 }
 
 open class UITabBarController: UIViewController {
