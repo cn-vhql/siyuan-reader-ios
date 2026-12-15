@@ -48,37 +48,36 @@ struct BookDetailView: View {
   }
 
   var body: some View {
-    ZStack {
-      Palette.canvas.ignoresSafeArea()
+    // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`：
+    // `.ignoresSafeArea()` 的兄弟节点会把容器撑成全屏框，导航栏就贴到状态栏下。
+    ScrollView {
+      VStack(spacing: 0) {
+        coverBlock
 
-      ScrollView {
-        VStack(spacing: 0) {
-          coverBlock
+        Text(book.title)
+          .font(.system(size: 26, weight: .bold, design: .serif))
+          .foregroundColor(Palette.textPrimary)
+          .multilineTextAlignment(.center)
+          .padding(.horizontal, 40)
+          .padding(.top, 22)
 
-          Text(book.title)
-            .font(.system(size: 26, weight: .bold, design: .serif))
-            .foregroundColor(Palette.textPrimary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 40)
-            .padding(.top, 22)
+        metaRow
+          .padding(.top, 10)
 
-          metaRow
-            .padding(.top, 10)
+        primaryAction
+          .padding(.horizontal, Metric.sideMargin)
+          .padding(.top, 28)
 
-          primaryAction
-            .padding(.horizontal, Metric.sideMargin)
-            .padding(.top, 28)
+        secondaryActions
+          .padding(.horizontal, Metric.sideMargin)
+          .padding(.top, 12)
 
-          secondaryActions
-            .padding(.horizontal, Metric.sideMargin)
-            .padding(.top, 12)
-
-          chapterPreview
-            .padding(.top, 32)
-        }
-        .padding(.bottom, 40)
+        chapterPreview
+          .padding(.top, 32)
       }
+      .padding(.bottom, 40)
     }
+    .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { route in
       switch route {
       case let .reader(docId, title):

@@ -37,6 +37,42 @@ struct ShelfView: View {
     case search
   }
 
+  /// 未筛选时每个笔记本分区的排布。三种轮换使用。
+  enum SectionLayout {
+    /// 横滑一排。首屏最省纵向，适合内容多的笔记本。
+    case strip
+    /// 三列网格。一次看全，适合十几本以内。
+    case grid
+    /// 一张大卡 + 四张小卡（左右分栏）。视觉重心最强，适合当间隔。
+    case feature
+
+    /// 按分区序号轮换。用 `%` 而不是随机：随机会让每次进页面排布都变，
+    /// 用户会觉得「刚才那块怎么没了」；固定轮换则形成稳定的节奏。
+    static func at(_ index: Int) -> SectionLayout {
+      switch index % 3 {
+      case 0: return .strip
+      case 1: return .grid
+      default: return .feature
+      }
+    }
+  }
+
+  /// 内容区实测宽度，供大小混排反算封面尺寸用。
+  ///
+  /// 为什么要在页面级别量、而不是让 `FeatureShelfLayout` 自己用
+  /// `GeometryReader`：后者是贪心的，会占满父级的**全部垂直空间**而非内容高度，
+  /// 放进 `ScrollView` 里就变成一整屏空白。用 `.background(...)` + `PreferenceKey`
+  /// 量宽度则不参与布局，宽度一路传到需要的那个子视图。
+  @State private var contentWidth: CGFloat = 0
+
+  /// 内容区宽度（含左右边距）。
+  private struct WidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+      value = max(value, nextValue())
+    }
+  }
+
   private var columns: [GridItem] {
     [GridItem(.flexible(), spacing: Metric.gridSpacing),
      GridItem(.flexible(), spacing: Metric.gridSpacing),
@@ -86,44 +122,70 @@ struct ShelfView: View {
 
   var body: some View {
     NavigationView {
-      ZStack {
-        Palette.canvas.ignoresSafeArea()
-
-        ScrollView {
-          // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
-          // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
-          // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
-          // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
-          // 懒加载交给每个分区内部的 LazyVGrid。
-          VStack(alignment: .leading, spacing: 0) {
-            chipRow
-            statCards
-            // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
-            //
-            // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
-            // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
-            // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
-            // 推荐就是在抢位置。
-            if filter == .all {
-              recommendation
-            }
-            shelves
+      // **不要把这层背景写成 ZStack 的兄弟节点。**
+      //
+      // 之前是 `ZStack { Palette.canvas.ignoresSafeArea(); ScrollView { … } }`，
+      // 结果顶部搜索栏被顶进状态栏。原因是 SwiftUI 的安全区传播规则：
+      // ZStack 的尺寸取所有子视图的并集，一个子视图 `.ignoresSafeArea()`
+      // 之后自身撑满全屏，ZStack 跟着变成全屏框，于是兄弟节点 ScrollView
+      // 被提议到「不含安全区余量」的框里——挂在它上面的 `safeAreaInset`
+      // 自然就贴到屏幕最上沿，钻进状态栏底下。
+      //
+      // 官方 Field Guide 的说法是「For more complicated hierarchies, it matters
+      // a lot where you apply the ignoresSafeArea modifier」：加在容器上，整层
+      // 撑出去；加在单个视图上，那个视图自己撑出去。但「加在 ZStack 的子视图上」
+      // 属于两者之间——它撑出去的同时把容器也带大了，兄弟节点跟着吃亏。
+      //
+      // 改法：背景**不进布局**。`.background()` 是修饰符，只画在背后、不参与
+      // 兄弟布局，安全区原样传给内容。这样无论层级怎么调整，顶部栏都贴着
+      // 安全区下沿，不会再被状态栏压住。
+      ScrollView {
+        // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
+        // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
+        // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
+        // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
+        // 懒加载交给每个分区内部的 LazyVGrid。
+        VStack(alignment: .leading, spacing: 0) {
+          chipRow
+          statCards
+          // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
+          //
+          // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
+          // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
+          // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
+          // 推荐就是在抢位置。
+          if filter == .all {
+            recommendation
           }
-          .padding(.bottom, 24)
+          shelves
         }
-        // 搜索/设置那一行**留在滚动区外面**，于是它永远钉在顶部不动。
-        //
-        // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面——
-        // 就是用户看到的「顶部栏位置异常」：搜索框被状态栏压住一半。
-        // `safeAreaInset(edge: .top)` 让它占住顶部安全区、内容在它下面滚动，
-        // 同时保留 `refreshable`（下拉手势仍然作用在 ScrollView 上）。
-        .safeAreaInset(edge: .top, spacing: 0) {
-          header
-            .padding(.bottom, 8)
-            .background(Palette.canvas)
-        }
-        .refreshable { await pullToRefresh() }
+        .padding(.bottom, 24)
+        // 量内容宽度给混排用。挂在 background 上不参与布局，
+        // 也不会影响 ScrollView 的滚动行为。
+        .background(
+          GeometryReader { geo in
+            Color.clear.preference(key: WidthKey.self, value: geo.size.width)
+          }
+        )
       }
+      .onPreferenceChange(WidthKey.self) { width in
+        // 只在真正变化时写，避免滚动过程中反复触发状态更新。
+        if abs(width - contentWidth) > 0.5 { contentWidth = width }
+      }
+      // 搜索/设置那一行**留在滚动区外面**，于是它永远钉在顶部不动。
+      //
+      // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面——
+      // 就是用户看到的「顶部栏位置异常」：搜索框被状态栏压住一半。
+      // `safeAreaInset(edge: .top)` 让它占住顶部安全区、内容在它下面滚动，
+      // 同时保留 `refreshable`（下拉手势仍然作用在 ScrollView 上）。
+      .safeAreaInset(edge: .top, spacing: 0) {
+        header
+          .padding(.bottom, 8)
+          .background(Palette.canvas)
+      }
+      .refreshable { await pullToRefresh() }
+      // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
+      .background(Palette.canvas.ignoresSafeArea())
       // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
       // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，
       // 而不是把结果一并丢掉。设置仍是 sheet——那是个做完就关的任务。
@@ -275,20 +337,15 @@ struct ShelfView: View {
 
   // MARK: - 为你推荐
 
-  /// 「为你推荐」：一张卡片，**横向滚动**的一排文档。
+  /// 「为你推荐」：三列两行，六个格子。
   ///
-  /// 三个决定，每个都对应之前的一处问题：
+  /// 回到 3×2 网格（而不是横滑）是**信息密度**决定的：推荐位的职责是
+  /// 「这几篇可能适合你」，用户希望一眼看全六个、再决定点哪个；横滑一次只
+  /// 能看两张半，等于把「比较」变成了「翻页」。而推荐位本来就在首屏顶部，
+  /// 不需要靠横滑来省垂直空间——省空间是下面「按笔记本分区」那几块的事。
   ///
-  /// 1. **横滑而不是 3 列网格。** 网格会和下面的真实书架长得一模一样，
-  ///    用户会以为推荐的内容已经加进书架了。横滑一排只在推荐区出现，
-  ///    「一屏露两张半」的裁切本身就在说「这里可以滑、而且不止这些」。
-  ///
-  /// 2. **推文档而不是书。** 推荐的对象是「接下来读这一篇」，
-  ///    所以点进去要直接是正文（`bookForDocument` 把 `chapterCount` 置 0，
-  ///    路由因此走 `ReaderView` 而不是扉页）。
-  ///
-  /// 3. **卡片上不画封面。** 封面在这套 UI 里等于「一本书」，
-  ///    等于「点进去还要再选一章」。改成纸片式：标题 + 出处 + 理由。
+  /// `recommendBatchSize` 正好是 6（`ShelfStore`），三列两行刚好一屏，
+  /// 换一批就整块换掉，不会出现「最后一行只有一个」的破格。
   @ViewBuilder
   private var recommendation: some View {
     if let rec = store.recommendation, !rec.items.isEmpty {
@@ -300,27 +357,29 @@ struct ShelfView: View {
           Spacer()
           refreshButton
         }
-        .padding(.horizontal, 14)
 
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: Metric.recommendCardSpacing) {
-            ForEach(rec.items) { item in
-              Button {
-                route = .book(item.book)
-              } label: {
-                RecommendedDocCell(
-                  book: item.book,
-                  reason: item.reason,
-                  source: sourcePath(for: item.docId)
-                )
-              }
-              .buttonStyle(.plain)
+        LazyVGrid(
+          columns: [GridItem(.flexible(), spacing: Metric.gridSpacing),
+                    GridItem(.flexible(), spacing: Metric.gridSpacing),
+                    GridItem(.flexible(), spacing: Metric.gridSpacing)],
+          alignment: .leading,
+          spacing: Metric.gridRowSpacing
+        ) {
+          ForEach(rec.items) { item in
+            Button {
+              route = .book(item.book)
+            } label: {
+              // 推荐理由作为 `note` 传给 `BookCell`：与书架格子同一个组件，
+              // 只是把底下的「更新 11月16日」换成一句推荐理由。
+              // 不另做一个「推荐专用卡」——同一个格子、同一个封面，
+              // 用户才能把它和书架里的书对上号。
+              BookCell(book: item.book, note: item.reason)
             }
+            .buttonStyle(.plain)
           }
-          .padding(.horizontal, 14)
         }
       }
-      .padding(.vertical, 14)
+      .padding(14)
       .background(
         Palette.surface,
         in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
@@ -345,21 +404,6 @@ struct ShelfView: View {
       .foregroundColor(Palette.textSecondary)
     }
     .buttonStyle(.plain)
-  }
-
-  /// 推荐卡上的出处：`笔记本名 / 上级目录`。
-  ///
-  /// 只写笔记本名太粗（「AI与技术」下有 91 篇），只写目录又不知道在哪个本子里，
-  /// 所以两段都写、从头部截断（`truncationMode(.head)`）——
-  /// 越靠后的目录越能说明这篇是什么。
-  private func sourcePath(for docId: String) -> String {
-    guard let node = store.node(for: docId) else { return "" }
-    let notebookName = store.notebookName(for: node.notebookId)
-    // breadcrumb 含自己，去掉最后一层留父目录
-    let parents = node.breadcrumb.dropLast()
-    guard !parents.isEmpty else { return notebookName }
-    let tail = parents.suffix(2).joined(separator: " / ")
-    return notebookName.isEmpty ? tail : "\(notebookName) / \(tail)"
   }
 
   // MARK: - 书架
@@ -408,26 +452,26 @@ struct ShelfView: View {
       .frame(maxWidth: .infinity)
       .padding(.vertical, 70)
     } else {
-      ForEach(visibleSections) { section in
+      ForEach(Array(visibleSections.enumerated()), id: \.element.id) { sectionIndex, section in
         if !section.books.isEmpty || !section.looseDocs.isEmpty {
           SectionHeader(title: section.notebook.name, caption: sectionCaption(section))
             .padding(.horizontal, Metric.sideMargin)
             .padding(.top, 32)
             .padding(.bottom, 14)
 
-          // 横向滚动条（参考用户给的书城截图：神作榜 / 12月新书速览都是横滑一排）。
+          // 未筛选时按**分区轮换三种排布**：横滑 / 三列网格 / 大小混排。
           //
-          // 为什么从 3 列网格改成横滑：
-          // - 网格是「一次看全」，横滑是「一眼看出还有更多」。书架页有 5 个笔记本，
-          //   每个都铺成网格会让首屏变成一面墙，用户永远滚不到第三个笔记本；
-          // - 横滑按笔记本分组时，每组贡献一行（~150pt），而不是 2~20 行，
-          //   页面长度从「不可预测」变成「每组固定高度」，滚动位置也就稳定了。
+          // 为什么要轮换而不是统一一种：5 个笔记本连着往下滚时，如果每块都
+          // 长得一模一样，页面会变成一条看不出边界的传送带——上一块的下沿
+          // 和下一块的上沿接在一起，区头就被淹没了。换排布等于给每块一个
+          // 形状上的「句号」，滚动时靠轮廓就能认出「进入新的一块」。
           //
-          // 散篇与书仍然同级、同排：`PaperCover` vs `VolumeCover` 的视觉差异
-          // 比任何标签都清楚，不需要分成两个区。
+          // 三种排布的信息效率其实不同（网格最省纵向、横滑最省首屏、
+          // 混排最有视觉重心），轮换起来正好让不同大小的笔记本各得其所：
+          // 182 篇的「输出」用横滑不至于铺 60 行，5 篇的「工作」用网格一屏看完。
+          //
+          // 筛选后统一回到网格：那时用户在「看全这一批」，任何滚动/裁切都是障碍。
           if filter.isFiltered || filter.isToday {
-            // 选中某个笔记本（或「今日」）= 用户想「看全这一批」，这时横滑反而碍事：
-            // 铺成网格，一屏能扫完、也能直接数出有多少本。
             LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
               ForEach(section.books) { book in
                 gridItem(book)
@@ -438,26 +482,49 @@ struct ShelfView: View {
             }
             .padding(.horizontal, Metric.gridMargin)
           } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: Metric.gridSpacing) {
-                ForEach(section.books) { book in
-                  shelfStripItem(book)
+            let items = section.books + section.looseDocs
+            switch SectionLayout.at(sectionIndex) {
+            case .strip:
+              ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Metric.gridSpacing) {
+                  ForEach(items) { book in
+                    shelfStripItem(book)
+                  }
                 }
-                ForEach(section.looseDocs) { doc in
-                  shelfStripItem(doc)
+                .padding(.horizontal, Metric.gridMargin)
+              }
+            case .grid:
+              LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
+                ForEach(items) { book in
+                  gridItem(book)
                 }
               }
               .padding(.horizontal, Metric.gridMargin)
+            case .feature:
+              // 少于一屏的区块不值得混排：一张大卡 + 一张小卡看着像排版失误。
+              // 三个以上才有「主次」可言。
+              if items.count >= 3, contentWidth > 0 {
+                // 宽度实测后传进去：混排的封面尺寸必须从可用宽度反算，
+                // 见 `FeatureShelfLayout` 的注释。`contentWidth` 为 0 时
+                // （首帧还没量到）先走下面的网格回落，避免用 0 宽算出一堆负 frame。
+                FeatureShelfLayout(
+                  books: Array(items.prefix(5)),
+                  availableWidth: contentWidth - Metric.gridMargin * 2
+                ) { book in
+                  route = .book(book)
+                }
+                .padding(.horizontal, Metric.gridMargin)
+              } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
+                  ForEach(items) { book in
+                    gridItem(book)
+                  }
+                }
+                .padding(.horizontal, Metric.gridMargin)
+              }
             }
           }
 
-          // 「查看全部」通栏按钮：横滑区只能露出几张，
-          // 必须给一个明确的出口，否则用户会以为这个笔记本里只有这几本。
-          //
-          // 点它 = 筛选到这一个笔记本（chipRow 里对应 chip 高亮，可再点取消），
-          // 此时该笔记本改铺**完整网格**——见下面的 `filteredOut` 分支。
-          // 「今日」下不显示：那一栏本来就只有今天动过的几篇，
-          // 再给一个「查看全部」会指向「这个本子的全部」——与当前语境相反。
           if !filter.isFiltered && !filter.isToday {
             WideButton("查看全部 \(section.notebook.name)", centered: true) {
               filter = .notebook(section.id)

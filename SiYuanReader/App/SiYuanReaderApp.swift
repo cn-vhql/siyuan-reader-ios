@@ -26,6 +26,12 @@ struct SiYuanReaderApp: App {
 @MainActor
 struct RootView: View {
   @EnvironmentObject private var state: AppState
+  /// 主题必须挂在**根部**才有效。
+  ///
+  /// `.preferredColorScheme` 是「对整棵子树生效」的偏好，挂在深层视图上只会
+  /// 影响那一支；而且设置页是 sheet，它自己的偏好出不了 sheet。放在 `RootView`
+  /// 上，正文、书架、tab bar、sheet 全部同步切换。
+  @ObservedObject private var appearance = AppearanceStore.shared
 
   var body: some View {
     Group {
@@ -36,5 +42,7 @@ struct RootView: View {
       }
     }
     .animation(.easeInOut(duration: 0.2), value: state.server == nil)
+    // nil = 不覆盖，听系统的——`AppearanceStore.Mode.system` 就返回 nil。
+    .preferredColorScheme(appearance.mode.colorScheme)
   }
 }

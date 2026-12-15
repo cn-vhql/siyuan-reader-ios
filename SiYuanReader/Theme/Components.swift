@@ -598,56 +598,113 @@ struct BookCell: View {
   }
 }
 
-// MARK: - 推荐文档卡
+// MARK: - 大小混排书架
 
-/// 「为你推荐」里的一张卡：**一篇文档**，不是一本书。
+/// 一张大卡 + 四张小卡的混排区块。
 ///
-/// 与 `BookCell` 的区别不是偷懒的复用，而是两者回答的问题不同：
+/// 版式照参考图：**左侧一张大封面**，右侧 2×2 四张小封面。
 ///
-/// - `BookCell` 是书架格子里的一格，点进去是**扉页**（然后还要再选一章）。
-/// - `RecommendedDocCell` 是推荐位里的一格，点进去**直接是正文**——
-///   因为推荐的对象就是「接下来读这一篇」。
+/// ```
+/// ┌───────────┬─────┬─────┐
+/// │           │ 小1 │ 小2 │
+/// │   大封面   ├─────┼─────┤
+/// │           │ 小3 │ 小4 │
+/// └───────────┴─────┴─────┘
+/// ```
 ///
-/// 所以它不画封面（封面在用户心里等于「一本书」，等于「还要再点一次」），
-/// 改成一张带来源路线的纸片：标题 + 出处 + 推荐理由。
-struct RecommendedDocCell: View {
-  let book: Book
-  /// 一行推荐理由，来自 `RecommendationEngine`（与排序同源）
-  let reason: String
-  /// 出处：笔记本名 → 上级目录
-  let source: String
+/// ## 宽度必须从可用宽度反算
+///
+/// 大卡宽 = `2w + gap`，右侧 = `2w + gap`，整块含 **3 个** gap
+/// （大卡与右组之间、右组两列之间、大卡内部那一个）：
+///
+/// ```
+/// 整块 = (2w + gap) + gap + w + gap + w = 4w + 3gap
+/// ```
+///
+/// 若拿 3 列网格的封面宽 103 当 `w`，整块需 `4×103 + 30 = 442pt`，
+/// 而 390 屏宽减左右 21.5 边距只有 347pt —— **溢出 95pt**，
+/// 右侧两列会被裁掉一半。所以 `w = (avail - 3gap) / 4`：
+/// 390 屏宽下 `w = (347 - 30) / 4 = 79.25`，大卡 168.5，合计正好 347。
+///
+/// 这个比例还带来一个**天然对齐**：右侧两行小卡总高
+///（`2×(w×aspect + 4 + 13) + rowGap = 286.4`）与左侧大卡含标题后的总高
+///（`bigW×aspect + 6 + 34 = 287.0`）几乎相等（差 0.7pt）。
+/// 也就是大卡占「2 列宽」时，高度恰好也占「2 行」——上下沿自然齐平，
+/// 不需要靠 `Spacer` 或 `frame(maxHeight:)` 硬撑。换个比例就不成立了。
+///
+/// ## 宽度由父视图实测后传入
+///
+/// **不用 `UIScreen.main.bounds`**：iPad 分屏、Slide Over 下屏幕宽不等于
+/// 内容宽，按屏幕宽算出的封面会溢出或被压扁。
+///
+/// **也不用 `GeometryReader` 自己量**：它是贪心的，会占满父级给的**全部**
+/// 垂直空间（而非内容高度），放进 `ScrollView` 里就变成一整屏空白。
+struct FeatureShelfLayout: View {
+  let books: [Book]
+  /// 内容区可用宽度（已扣掉左右边距）。
+  let availableWidth: CGFloat
+  let onSelect: (Book) -> Void
+
+  /// 列间距。比 3 列网格的 `gridSpacing`（19）小：混排里大卡和小卡是
+  /// 「一张主题图 + 一组配图」的关系，间距太大会读成两块不相干的东西。
+  private let gap: CGFloat = 10
+  /// 右侧两行之间的间距。比 `gap` 大，这样小卡不会上下糊成一张大图。
+  private let rowGap: CGFloat = 20
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(book.title)
-        .font(.system(size: 14, weight: .semibold))
-        .foregroundColor(Palette.textPrimary)
-        .lineLimit(2)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
+    // 见上面「宽度必须从可用宽度反算」。下限 1 防宽度尚未量到时的负数 frame。
+    let w = max(1, (availableWidth - gap * 3) / 4)
+    let bigW = w * 2 + gap
+    let smallH = w * Metric.coverAspect
 
-      Text(source)
-        .font(.system(size: 11))
-        .foregroundColor(Palette.textTertiary)
-        .lineLimit(1)
-        .truncationMode(.head)
+    let feature = books.first
+    let rest = Array(books.dropFirst().prefix(4))
 
-      Spacer(minLength: 0)
+    HStack(alignment: .top, spacing: gap) {
+      if let feature {
+        Button {
+          onSelect(feature)
+        } label: {
+          VStack(alignment: .leading, spacing: 6) {
+            BookCover(book: feature)
+              .frame(width: bigW, height: bigW * Metric.coverAspect)
+            Text(feature.title)
+              .font(.system(size: 14, weight: .medium))
+              .foregroundColor(Palette.textPrimary)
+              .lineLimit(2)
+              .multilineTextAlignment(.leading)
+              .frame(width: bigW, alignment: .leading)
+          }
+        }
+        .buttonStyle(.plain)
+      }
 
-      Text(reason)
-        .font(.system(size: 11))
-        .foregroundColor(Palette.accent.opacity(0.9))
-        .lineLimit(1)
+      HStack(alignment: .top, spacing: gap) {
+        ForEach([0, 1], id: \.self) { col in
+          VStack(spacing: rowGap) {
+            // col=0 取下标 0/2，col=1 取 1/3 —— 即「先横后竖」：
+            // 上排是小 1 小 2，下排是小 3 小 4，与参考图一致。
+            ForEach(Array(rest.enumerated()), id: \.element.id) { index, book in
+              if index % 2 == col {
+                Button {
+                  onSelect(book)
+                } label: {
+                  VStack(alignment: .leading, spacing: 4) {
+                    BookCover(book: book)
+                      .frame(width: w, height: smallH)
+                    Text(book.title)
+                      .font(.system(size: 11))
+                      .foregroundColor(Palette.textSecondary)
+                      .lineLimit(1)
+                      .frame(width: w, alignment: .leading)
+                  }
+                }
+                .buttonStyle(.plain)
+              }
+            }
+          }
+        }
+      }
     }
-    .padding(10)
-    .frame(width: Metric.recommendCardWidth, height: Metric.recommendCardHeight, alignment: .topLeading)
-    .background(
-      Palette.surface,
-      in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
-        .stroke(Palette.hairline, lineWidth: 1)
-    )
   }
 }

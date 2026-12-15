@@ -36,9 +36,8 @@ struct ChapterListView: View {
   private var readableCount: Int { entries.filter { !$0.isVolume }.count }
 
   var body: some View {
-    ZStack {
-      Palette.canvas.ignoresSafeArea()
-
+    // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`。
+    Group {
       if root == nil {
         Text("目录不可用")
           .font(Typo.body)
@@ -69,9 +68,9 @@ struct ChapterListView: View {
           }
         }
         .listStyle(.plain)
-        .background(Palette.canvas)
       }
     }
+    .background(Palette.canvas.ignoresSafeArea())
     .pushDestination($route) { entry in
       ReaderView(entry: entry)
     }

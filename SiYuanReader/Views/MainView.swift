@@ -90,18 +90,18 @@ struct MeView: View {
 
   var body: some View {
     NavigationView {
-      ZStack {
-        Palette.canvas.ignoresSafeArea()
-
-        ScrollView {
-          VStack(spacing: 0) {
-            statsBlock
-            libraryBlock
-            aboutBlock
-          }
-          .padding(.bottom, 30)
+      // 背景走 `.background()` 而不是 ZStack 兄弟节点，理由同 `ShelfView`：
+      // 一个 `.ignoresSafeArea()` 的兄弟节点会把 ZStack 撑成全屏框，
+      // 其余内容的安全区随之失效（大标题会被状态栏压住）。
+      ScrollView {
+        VStack(spacing: 0) {
+          statsBlock
+          libraryBlock
+          aboutBlock
         }
+        .padding(.bottom, 30)
       }
+      .background(Palette.canvas.ignoresSafeArea())
       .navigationTitle("我")
       .navigationBarTitleDisplayMode(.large)
       .sheet(isPresented: $showSettings) {
