@@ -45,14 +45,16 @@ struct MainView: View {
         .accessibilityHidden(selection != .me)
         .environment(\.isTabActive, selection == .me)
     }
-    // 用 `safeAreaInset` 而不是 `overlay`：滚动的最后一行必须自动让出这 49pt，
-    // 否则它会压在栏上——那正是「底部 tab 持续显示」之外的另一个原始症状。
+    // 用 `overlay` 而不是 `safeAreaInset`：后者本意是让滚动的最后一行自动让出 49pt，
+    // 但它靠的是「外层 inset 透传进 `NavigationView` 内部的滚动页」——而 iOS 15 的
+    // `NavigationView`（UIKit 背书的）并不保证透传。实测就有页面只报 34（只算了家指示条），
+    // 于是书架最后一个「查看全部」被栏压住。那是个**不可推导**的状态，
+    // 两个 tab 页面分别用 `Metric.tabBarHeight` 显式留出这一段（见 `ShelfView` /
+    // `MeView` 末尾的 `padding(.bottom)`），栏本身不参与任何一个页面的布局。
     //
-    // 栏被隐藏时**只降不透明度，不撤销这一段 inset**。撤销会让 safe area 变化、
-    // 子树重排，而 iOS 15 的 `NavigationView` 在转场中重排就会弹回（见上面第 2 条）。
-    // 代价是被 push 的页面底部多留 49pt 空白，而它们都是画布色的滚动页，
-    // 看不出来；阅读页则整页 `ignoresSafeArea(.bottom)`，完全不受影响。
-    .safeAreaInset(edge: .bottom, spacing: 0) {
+    // 顺带一个收益：栏的显隐从此**永不改变 safe area**。被 push 的页面都不需要留白，
+    // 也不会再出现「栏隐了但底部还空着 49pt」的死区。
+    .overlay(alignment: .bottom) {
       TabBarHost(selection: $selection)
     }
   }
@@ -99,7 +101,10 @@ struct MeView: View {
           libraryBlock
           aboutBlock
         }
-        .padding(.bottom, 30)
+        // 显式让出底部栏（栏是 `MainView` 的 overlay，不参与本页布局）。
+        // 用常量而不是 `safeAreaInset`：iOS 15 的 `NavigationView` 不保证把
+        // 外层 inset 透传进来，靠它就会变成「有时被盖住」。
+        .padding(.bottom, 30 + Metric.tabBarHeight)
       }
       .background(Palette.canvas.ignoresSafeArea())
       .navigationTitle("我")

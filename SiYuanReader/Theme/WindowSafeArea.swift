@@ -4,7 +4,7 @@ import UIKit
 ///
 /// **为什么读 window 而不是本页的 `safeAreaInsets.bottom`：**
 /// 后者是「屏幕上所有还活着的容器叠加之后」的值——以前底部挂着系统 tab bar 时它是 83
-/// （49 + 34，`UITabBarController` 给子控制器加的 inset）；而阅读页铺满屏（
+/// （49 + 34，`UITabBarController` 给子控制器加的）；而阅读页铺满屏（
 /// `ignoresSafeArea(edges: .bottom)`）时，那里的 insets 又会被归零，两头都拿不到真值。
 /// window 的安全区是**屏幕级**的，与谁压在底部无关，所以它永远等于「页面底部最少该让出多少」。
 ///
@@ -16,11 +16,17 @@ enum WindowSafeArea {
 
   /// 屏幕顶部的安全区（状态栏 / 刘海）：竖屏 44～59，横屏 0。
   ///
-  /// 书架页**不靠 SwiftUI 的安全区传播**来定位顶部搜索栏，而是直接用这个值。
-  /// 原因见 `ShelfView.body` 的注释：iOS 15 的 `NavigationView` 在
-  /// `.navigationBarHidden(true)` 且被 `ZStack` 包着做 tab 切换之后，
-  /// 会把子视图的 top safe area 报成 0，搜索栏于是被顶进状态栏。
-  /// window 的安全区是**屏幕级**的，不受任何容器状态影响，所以它永远是对的。
+  /// 在这里它扮演的是「真值」：`ShelfView` 拿它和内容**实际**的顶边位置相减，
+  /// 只补差额（见 `ShelfView.body` 的注释、`docs/DESIGN.md` §12.11）。
+  ///
+  /// 为什么需要这个真值：iOS 15 的 `NavigationView` 在 `.navigationBarHidden(true)`
+  /// 且被 `ZStack` 包着做 tab 切换之后，会把子视图的 top safe area 报成 0，
+  /// 搜索栏于是被顶进状态栏（冷启动正常、切 tab 后必现）。
+  /// window 的安全区是**屏幕级**的，不受任何容器状态影响。
+  ///
+  /// **不要**再拿它去「硬补一个常量」——那需要同时把顶层 `ignoresSafeArea` 掉，
+  /// 而那条忽略会顺着 `NavigationView` 的内容容器上传，把整个导航栈的导航栏
+  /// 都顶到状态栏底下（§12.11 的第二个症状）。
   static var topInset: CGFloat {
     window?.safeAreaInsets.top ?? 0
   }

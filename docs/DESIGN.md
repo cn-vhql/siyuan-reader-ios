@@ -781,14 +781,15 @@ SiYuanReader/
 |---|---|---|
 | `AppTabBar` | `Views/AppTabBar.swift` | 49pt 高 + 顶部发丝线，背景 `Palette.tabBar` 自己填；`.ignoresSafeArea(edges: .bottom)` 让家指示条那 34pt 也被铺满 |
 | `MainTab` 枚举 | 同上 | 两个 tab：书架 / 我 |
-| `.safeAreaInset(edge: .bottom, spacing: 0)` | `Views/MainView.swift` | 挂栏。用 inset 而不是 `overlay`，滚动的最后一行才会自动让出 49pt |
+| `.safeAreaInset(edge: .bottom, spacing: 0)` | `Views/MainView.swift` | 挂栏。用 inset 而不是 `overlay`，滚动的最后一行才会自动让出 49pt —— **已被 §12.11 推翻**：iOS 15 的 `NavigationView` 不保证把外层 inset 透传给内部滚动页，现在改为 `overlay` + 一级页各自补 `Metric.tabBarHeight` |
 | `TabBarState` | `Theme/TabBarState.swift` | `@Published isHidden` + 计数 + 0.35s 恢复延迟。`hidesTabBar()` 只是往里增减计数，**不改任何布局** |
 | `TabBarHost` | `Views/MainView.swift` | 把 `TabBarState` 的订阅关在这个小视图里，转场中不去重算 `MainView.body` |
 | `WindowSafeArea.bottomInset` | `Theme/WindowSafeArea.swift` | 从原 `TabBarController.windowBottomInset` 摘出来——隐藏 tab bar 的逻辑搬走了，但「屏幕级底部安全区」这个能力阅读页还要用 |
 
 **三个刻意的取舍**：
 
-1. **隐藏时只降不透明度，不撤销 `safeAreaInset`。** 撤销会让 safe area 变化、子树重排，
+1. ~~**隐藏时只降不透明度，不撤销 `safeAreaInset`。**~~（§12.11 已改：栏改 `overlay`，这段死区不再存在）
+   撤销会让 safe area 变化、子树重排，
    而 iOS 15 `NavigationView` 在转场中重排就会弹回。代价是被 push 的页面底部多留 49pt 空白——
    它们都是画布色的滚动页，看不出来；阅读页整页 `ignoresSafeArea(.bottom)`，完全不受影响。
 2. **两个 tab 的内容都常驻**（`opacity` + `allowsHitTesting` 切换，而不是 `if`），
@@ -851,6 +852,61 @@ SiYuanReader/
 | `Theme/Components.swift` | 封面角标「N 章」→「N 篇」（用 `descendantCount`）；格子副标题从「全书 N 篇」（与角标重复）改成「更新 YYYY-MM-DD」 |
 
 **取舍说明**：扉页目录现在是全量列表，深目录的书会很长——但上一版已经是「全部显示」了（§12.8 第 2 条），所以这不是新引入的成本，换来的是「不用展开就知道全书结构」。
+
+---
+
+### 12.11 顶部与底部的让位必须是「补差额」，不能是「忽略 + 常数」（2026-12-15 补）
+
+**症状**：① 扉页 / 目录 / 正文三层的**导航栏被压在状态栏下**；② 书架滚到底，最后一个「查看全部」按钮被底部 tab 栏盖住。
+
+两个症状是同一类错误在顶、底两侧的两次犯：都在用「**断言** 安全区是某个值」代替「**读** 安全区是多少」。
+
+#### 顶部：`ignoresSafeArea` 加在 `NavigationView` 根内容上
+
+`24ab5fe` 用 `.ignoresSafeArea(.container, edges: .top)` 让出顶部，再用 `WindowSafeArea.topInset` 硬补一个常量。书架页自己导航栏隐藏，看起来无懈可击——但那条「忽略」是加在**导航栈的根内容**上的，它会跟着内容容器上传，整个栈都按 top = 0 摆放。于是同一个 `NavigationView` 里 push 出来的扉页 / 目录 / 正文，导航栏全钻到状态栏底下。
+
+**修法**：不再触碰安全区，只补**实际缺口**——用几何量而不是 inset 语义量。
+
+```swift
+GeometryReader { geo in
+  let topDeficit = max(0, WindowSafeArea.topInset - geo.safeAreaInsets.top)
+  header.padding(.top, topDeficit + 8)
+  ...
+}
+```
+
+正常机型差额为 0（导航栈完好）；nav controller 报 0 时差额 = 状态栏高度。`max(0, …)` 是关键：**只补不叠**，将来系统修好了也不会变成双倍留白。
+
+#### 底部：`safeAreaInset` 挂在 `NavigationView` 外面
+
+`MainView` 的 `.safeAreaInset(edge: .bottom)` 本意是让滚动的最后一行自动让出 49pt。但栏挂在 `NavigationView` **外面**，而 iOS 15 的 `NavigationView`（UIKit 背书的）**不保证**把外层 inset 透传给内部滚动页——实测有页面只报 34（只算了家指示条），于是最后一个「查看全部」被栏压住。两种情形都真实存在，所以：
+
+- 写死 0 让位：透传失败时按钮压在栏下；
+- 无条件补 49：透传成功时底部凭空多一条空白。
+
+**修法**：栏改为 `overlay`（彻底退出布局），让位量随之**退化成常量**。
+
+```swift
+.overlay(alignment: .bottom) { TabBarHost(selection: $selection) }   // MainView
+let bottomDeficit = Metric.tabBarHeight                               // 一级页
+.padding(.bottom, 24 + bottomDeficit)
+```
+
+这里**没有**再用 `TabBarMetrics.deficit(currentBottomInset:)` 那套「量差额」的写法
+（本文档的上一版曾这么写、并确实实现过）。因为 `overlay` 不参与布局后，
+内容区**恒**结束在安全区边界，缺的量恒等于栏体 49pt——家指示条那段安全区本身已经让出去了。
+测量一个恒等式只会扩大出错面（页面自报的 inset 还会随转场、键盘、分屏跳变）。
+顶部必须测量，底部不必：顶部那个 bug 的本质就是「位置真的被挪走了」，量才治得了。
+
+**顺带修掉一个死区**：§12.9 取舍 1 里「栏隐藏时只降不透明度、不撤销 inset」的代价是——被 push 的页面（扉页 / 目录 / 正文 / 搜索）底部都白留 49pt。改成 `overlay` 之后这段死区自然消失，被 push 的页面一个字都不用改。
+
+| 位置 | 改动 |
+|---|---|
+| `Views/ShelfView.swift` | 去掉 `.ignoresSafeArea(.container, edges: .top)`；内层包 `GeometryReader`，`let topDeficit = max(0, WindowSafeArea.topInset - geo.safeAreaInsets.top)`；`header.padding(.top, topDeficit + 8)`；内容 `padding(.bottom, 24 + Metric.tabBarHeight)` |
+| `Views/MainView.swift` | `safeAreaInset` → `overlay(alignment: .bottom)`；`MeView` 内容 `padding(.bottom, 30 + Metric.tabBarHeight)` |
+| `Theme/WindowSafeArea.swift` | `topInset` 注释改写为「真值」角色 + 明写「**不要**再拿它硬补常量」；无新增类型 |
+
+**为什么还要留一个 `GeometryReader`**：顶部差额必须读**页面实际报的** inset，那是只有 `GeometryReader` 能给的值；`WindowSafeArea` 给的是屏幕级的真值，两者相减才是「这一页缺多少」。
 
 ---
 

@@ -33,8 +33,9 @@ enum MainTab: Hashable {
 /// ## 布局契约
 ///
 /// 只画到安全区上沿，**家指示条那一段由背景色铺满**（`.ignoresSafeArea(edges: .bottom)`）。
-/// 调用方必须用 `.safeAreaInset(edge: .bottom, spacing: 0)` 挂它：
-/// 那样滚动内容会自动让出 49pt，最后一行不会压在栏上。
+/// 调用方（`MainView`）用 `.overlay(alignment: .bottom)` 挂它——栏**不参与布局**
+/// （理由见 `MainView` 里那段注释与 §12.11），所以让位要由两个一级页各自补
+/// `Metric.tabBarHeight`；被 push 的页面不需要留白。
 struct AppTabBar: View {
   @Binding var selection: MainTab
 
