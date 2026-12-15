@@ -639,6 +639,32 @@ SiYuanReader/
 
 **本次删掉的**：`DocListView.swift`（224 行，逐层 `listDocsByPath` 的老实现）、`DocNode`、`DocFileEntry`、`SiYuanAPI.listDocs`。理由：新树一次 SQL 拿全量，旧实现展开三层要三个来回；两个实现并存只会让后来的人选错。
 
+### 12.6 书 vs 文稿：两种封面（2026-12-15 补）
+
+**问题**：书架一墙算法生成的渐变封面，一本书（有子文档）和一篇稿子（无子文档）长得一样。
+用户点开前无法预期「这里进去是目录还是正文」。
+
+**决定**：同一个 `BookCover` 里按 `Book.kind` 分叉成两个实现，差别做在**形状**上而不是颜色上——颜色是 FNV 散列出来的，靠颜色区分等于没区分。
+
+| 维度 | 书（`VolumeCover`） | 文稿（`PaperCover`） |
+|---|---|---|
+| 底 | 渐变（20 组色板之一） | `Palette.surface` 白纸 |
+| 书脊 | 左侧 9pt 压暗渐变 + 1pt 高光 | 无（改左侧 1.5pt 装订线，颜色取自该书 accent） |
+| 厚度 | 右侧 3pt 压暗渐变 | 无 |
+| 纹理 | 极淡几何圆 / 三点 | 9 条 0.5pt 稿纸横线 |
+| 主视觉 | 书名（5 种版式：plain / topBand / watermark / banner / emojiHero） | 首字大字 + 顶部 6pt 色带 + 底部「文稿」 |
+| 角标 | 右下 `N 章` | 无 |
+| 格子副标题 | `book.closed` + 「全书 N 篇」 | `doc.text` + 更新日期 |
+
+两个刻意的细节：
+
+1. **格子副标题不用 `Book.subtitle`**。书的角标已经写了「N 章」，副标题再写「N 章」是同一信息占两行；改成全书篇数（角标给不出）。
+2. **`BookCover` 的外描边按 kind 分叉**：书用 `white.opacity(0.12)` 内发光（深色渐变上提亮轮廓），文稿用 `Palette.hairline` 细边（白纸上白边看不见）。
+
+目录页（`ChapterListView`）同步补了三态图标，因为那里没有封面，需要另一个信号接上：
+`folder`（容器，只能展开）/ `book.closed`（有正文也有章节）/ `doc.text`（单篇）。
+散篇列表（`LooseDocsView`）无 emoji 时也占位一个 `doc.text`，否则该行比相邻行左移 7pt，整列标题参差不齐。
+
 ---
 
 ## 13. 已删除的写能力（存档，供将来参考）

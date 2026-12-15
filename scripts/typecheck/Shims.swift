@@ -13,18 +13,38 @@
 
 import SwiftUI
 
+/// `@State` 的替身。
+///
+/// **必须用引用盒子 + `nonmutating set`**：真 SwiftUI 的 `@State` 允许在
+/// 非 `mutating` 的 `func body(content:)` 里赋值（`isActive = true`）。
+/// 若桩写成 `public var wrappedValue: Value`，Swift 会按值语义要求
+/// `mutating`，于是每个 `ViewModifier` 里的 `@State` 赋值都误报
+/// “cannot assign to property: 'self' is immutable”。
+final class StubBox<Value> {
+  var value: Value
+  init(_ value: Value) { self.value = value }
+}
+
 @propertyWrapper
 public struct StubState<Value> {
-  public var wrappedValue: Value
+  private let box: StubBox<Value>
+  public var wrappedValue: Value {
+    get { box.value }
+    nonmutating set { box.value = newValue }
+  }
   public var projectedValue: Binding<Value> { fatalError("typecheck-only shim") }
-  public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+  public init(wrappedValue: Value) { box = StubBox(wrappedValue) }
 }
 
 @propertyWrapper
 public struct StubBinding<Value> {
-  public var wrappedValue: Value
+  private let box: StubBox<Value>
+  public var wrappedValue: Value {
+    get { box.value }
+    nonmutating set { box.value = newValue }
+  }
   public var projectedValue: Binding<Value> { fatalError("typecheck-only shim") }
-  public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+  public init(wrappedValue: Value) { box = StubBox(wrappedValue) }
 }
 
 @propertyWrapper

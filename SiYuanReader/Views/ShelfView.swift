@@ -12,8 +12,20 @@ struct ShelfView: View {
   @StateObject private var store = ShelfStore()
   @StateObject private var progress = ReadingProgress.shared
   @State private var selectedNotebookId: String?
-  @State private var showSearch = false
+  /// 统一的 push 目标。
+  ///
+  /// 不用「每个格子一个 NavigationLink」：那样链接会跟着 LazyVGrid 一起被回收，
+  /// 书架一重绘就有部分书闪退（iOS 15 的已知行为，详见 `PushDestination` 的注释）。
+  /// 改成「格子只发按钮事件 → 根视图一个恒定链接」，路径就稳了。
+  @State private var route: ShelfRoute?
   @State private var showSettings = false
+
+  /// 一次 push 能去的地方。
+  enum ShelfRoute: Hashable {
+    case book(Book)
+    case looseDocs(notebookId: String, notebookName: String)
+    case search
+  }
 
   private var columns: [GridItem] {
     [GridItem(.flexible(), spacing: Metric.gridSpacing),
@@ -37,22 +49,30 @@ struct ShelfView: View {
             header
             chipRow
             statCards
+            recommendation
             shelves
           }
           .padding(.bottom, 24)
         }
-        .refreshable { await reload() }
+        .refreshable { await pullToRefresh() }
       }
-      .background(
-        // 搜索用 push 而不是 sheet：点进搜索结果后返回，会回到「搜索页」，
-        // 而不是把搜索结果一并丢掉——这是两种导航模式的实质差别。
-        // 设置仍是 sheet：它是个明确的、做完就关的任务。
-        // 放在 background 里是 iOS 15 的惯用法：label 是 EmptyView 不可见，
-        // 也不会占布局；isActive 驱动跳转。
-        NavigationLink(isActive: $showSearch) {
+      // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
+      // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，
+      // 而不是把结果一并丢掉。设置仍是 sheet——那是个做完就关的任务。
+      .pushDestination($route) { route in
+        switch route {
+        case .search:
           SearchView().environmentObject(state)
-        } label: { EmptyView() }
-      )
+        case let .book(book):
+          if book.kind == .book {
+            BookDetailView(book: book, store: store)
+          } else {
+            ReaderView(entry: ReaderEntry(docId: book.id, title: book.title))
+          }
+        case let .looseDocs(notebookId, notebookName):
+          LooseDocsView(notebookId: notebookId, notebookName: notebookName, store: store)
+        }
+      }
       .navigationBarHidden(true)
       .navigationViewStyle(.stack)
       .sheet(isPresented: $showSettings) {
@@ -66,7 +86,7 @@ struct ShelfView: View {
 
   private var header: some View {
     HStack(spacing: 10) {
-      ShelfSearchField(placeholder: "搜索文档、标签…") { showSearch = true }
+      ShelfSearchField(placeholder: "搜索文档、标签…") { route = .search }
       Button { showSettings = true } label: {
         Image(systemName: "text.justify")
           .font(.system(size: 17, weight: .medium))
@@ -125,8 +145,8 @@ struct ShelfView: View {
         }
 
         if let book = continueBook {
-          NavigationLink {
-            BookDetailView(book: book, store: store)
+          Button {
+            route = .book(book)
           } label: {
             ContinueCard(book: book)
           }
@@ -162,6 +182,65 @@ struct ShelfView: View {
       return book
     }
     return nil
+  }
+
+  // MARK: - 为你推荐
+
+  /// 「为你推荐」：一张横向卡片，里面是 6 个缩小版格子。
+  ///
+  /// 为什么不用 3 列网格：它会和下面的真实书架长得完全一样，
+  /// 用户会以为推荐的书已经加进书架了。所以整块包在一张浅色卡里，
+  /// 加上「换一批」——「可以刷新的一个推荐位」比「第二份书架」表意准确。
+  @ViewBuilder
+  private var recommendation: some View {
+    if let rec = store.recommendation, !rec.items.isEmpty {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Text("为你推荐")
+            .font(Typo.cardTitle)
+            .foregroundColor(Palette.textPrimary)
+          Spacer()
+          Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+              store.shuffleRecommendation()
+            }
+          } label: {
+            HStack(spacing: 3) {
+              Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 11, weight: .semibold))
+              Text("换一批")
+                .font(Typo.caption)
+            }
+            .foregroundColor(Palette.textSecondary)
+          }
+          .buttonStyle(.plain)
+        }
+
+        LazyVGrid(
+          columns: [GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14),
+                    GridItem(.flexible(), spacing: 14)],
+          alignment: .leading,
+          spacing: 14
+        ) {
+          ForEach(rec.items) { item in
+            Button {
+              route = .book(item.book)
+            } label: {
+              BookCell(book: item.book, note: item.reason)
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+      .padding(14)
+      .background(
+        Palette.surface,
+        in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous)
+      )
+      .padding(.horizontal, Metric.sideMargin)
+      .padding(.top, 26)
+    }
   }
 
   // MARK: - 书架
@@ -202,8 +281,8 @@ struct ShelfView: View {
 
           LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
             ForEach(section.books) { book in
-              NavigationLink {
-                BookDetailView(book: book, store: store)
+              Button {
+                route = .book(book)
               } label: {
                 BookCell(book: book)
               }
@@ -213,11 +292,10 @@ struct ShelfView: View {
           .padding(.horizontal, Metric.gridMargin)
 
           if section.looseCount > 0 {
-            NavigationLink {
-              LooseDocsView(section: section, store: store)
+            Button {
+              route = .looseDocs(notebookId: section.id, notebookName: section.notebook.name)
             } label: {
-              WideButton("散篇", trailingText: "\(section.looseCount) 篇") {}
-                .allowsHitTesting(false)
+              LooseDocsCard(count: section.looseCount)
             }
             .buttonStyle(.plain)
             .padding(.horizontal, Metric.sideMargin)
@@ -229,6 +307,26 @@ struct ShelfView: View {
   }
 
   // MARK: - 数据
+
+  /// 下拉刷新。
+  ///
+  /// 两个修正（问题 #1「下拉回弹生硬卡顿」的真正来源）：
+  ///
+  /// 1. **以前下拉根本不刷新。** `reload()` 走 `loadIfNeeded(force: false)`，
+  ///    而 `loaded == true` 时它立即 return：手势下拉、spinner 一闪、内容反而没动，
+  ///    手感就是「卡了一下」。用户下拉是要拿新数据，所以这里必须 `force: true`。
+  ///
+  /// 2. **spinner 至少要在位 0.4 秒。** 单个笔记本的树只要 0.08s，
+  ///    接口本地化了以后往往 30ms 就返回，spinner 在同一个 runloop 里展开又收起，
+  ///    看起来就是“顿一下”。给一个最短展示时长，回弹才是连续动画而不是抽动。
+  private func pullToRefresh() async {
+    let started = Date()
+    await reload(force: true)
+    let elapsed = Date().timeIntervalSince(started)
+    if elapsed < 0.4 {
+      try? await Task.sleep(nanoseconds: UInt64((0.4 - elapsed) * 1_000_000_000))
+    }
+  }
 
   private func reload(force: Bool = false) async {
     if state.notebooks.isEmpty { await state.loadNotebooks() }

@@ -10,6 +10,14 @@ struct BookDetailView: View {
   let book: Book
   @ObservedObject var store: ShelfStore
   @StateObject private var progress = ReadingProgress.shared
+  /// 扉页上到处都是 push（继续阅读 / 从第一章 / 目录 / 预览行），
+  /// 全部走一个恒定链接——扉页也观察 `progress`，重绘同样会弹掉临时链接。
+  @State private var route: DetailRoute?
+
+  enum DetailRoute: Hashable {
+    case reader(docId: String, title: String)
+    case chapters
+  }
 
   private var node: ShelfNode? { store.node(for: book.id) }
 
@@ -65,9 +73,19 @@ struct BookDetailView: View {
         .padding(.bottom, 40)
       }
     }
+    .pushDestination($route) { route in
+      switch route {
+      case let .reader(docId, title):
+        ReaderView(entry: ReaderEntry(docId: docId, title: title))
+      case .chapters:
+        ChapterListView(root: node, notebookName: book.notebookName, store: store)
+      }
+    }
     .navigationTitle(book.notebookName)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    // 扉页就是一个阅读上下文。tab 栏在这一层没有用处，只会占掉底部的书名空间。
+    .hidesTabBar()
   }
 
   // MARK: - 封面
@@ -107,16 +125,16 @@ struct BookDetailView: View {
   private var primaryAction: some View {
     if let lastChapter, let index = chapterIndex, index > 1 {
       VStack(spacing: 10) {
-        NavigationLink {
-          ReaderView(entry: ReaderEntry(docId: lastChapter.id, title: lastChapter.title))
+        Button {
+          route = .reader(docId: lastChapter.id, title: lastChapter.title)
         } label: {
           PrimaryButtonLabel(title: "继续阅读 · 第 \(index) 章")
         }
         .buttonStyle(.plain)
 
         if let firstChapter {
-          NavigationLink {
-            ReaderView(entry: ReaderEntry(docId: firstChapter.id, title: firstChapter.title))
+          Button {
+            route = .reader(docId: firstChapter.id, title: firstChapter.title)
           } label: {
             Text("从第一章开始")
               .font(Typo.caption)
@@ -126,16 +144,16 @@ struct BookDetailView: View {
         }
       }
     } else if let firstChapter {
-      NavigationLink {
-        ReaderView(entry: ReaderEntry(docId: firstChapter.id, title: firstChapter.title))
+      Button {
+        route = .reader(docId: firstChapter.id, title: firstChapter.title)
       } label: {
         PrimaryButtonLabel(title: book.chapterCount > 0 ? "开始阅读" : "打开")
       }
       .buttonStyle(.plain)
     } else {
       // 没有子文档的书（散篇被误当书的情况）：直接读自己
-      NavigationLink {
-        ReaderView(entry: ReaderEntry(docId: book.id, title: book.title))
+      Button {
+        route = .reader(docId: book.id, title: book.title)
       } label: {
         PrimaryButtonLabel(title: "打开")
       }
@@ -144,8 +162,8 @@ struct BookDetailView: View {
   }
 
   private var secondaryActions: some View {
-    NavigationLink {
-      ChapterListView(root: node, notebookName: book.notebookName, store: store)
+    Button {
+      route = .chapters
     } label: {
       WideButton("目录", trailingText: book.subtitle) {}
         .allowsHitTesting(false)
@@ -165,8 +183,8 @@ struct BookDetailView: View {
             .font(Typo.cardTitle)
             .foregroundColor(Palette.textPrimary)
           Spacer()
-          NavigationLink {
-            ChapterListView(root: node, notebookName: book.notebookName, store: store)
+          Button {
+            route = .chapters
           } label: {
             HStack(spacing: 2) {
               Text("全部 \(node.childCount) 章")
@@ -182,8 +200,13 @@ struct BookDetailView: View {
 
         VStack(spacing: 0) {
           ForEach(Array(preview.enumerated()), id: \.element.id) { index, child in
-            NavigationLink {
-              ReaderView(entry: ReaderEntry(docId: child.id, title: child.title))
+            // 预览里的容器文档也直接跳目录，不进空白正文页
+            Button {
+              if child.isContainer {
+                route = .chapters
+              } else {
+                route = .reader(docId: child.id, title: child.title)
+              }
             } label: {
               ChapterRow(index: index + 1, node: child, showsArrow: true)
             }
@@ -207,15 +230,8 @@ struct BookDetailView: View {
 
 // MARK: - 时间格式
 
-/// 思源的时间戳是 14 位本地时间串（`20251116220629`），不是 Unix 时间。
-enum DocDateFormat {
-  static func short(_ raw: String) -> String {
-    guard raw.count >= 8 else { return "" }
-    let month = raw.dropFirst(4).prefix(2)
-    let day = raw.dropFirst(6).prefix(2)
-    return "\(Int(month) ?? 0)月\(Int(day) ?? 0)日更新"
-  }
-}
+// `DocDateFormat` 已提到 `Model/DateFormat.swift`（推荐排序里要拿它算 epoch，
+// 模型层不能反过来依赖 Views）。这里原来有一份同名 enum 的旧副本，已删。
 
 // MARK: - 主按钮样式
 

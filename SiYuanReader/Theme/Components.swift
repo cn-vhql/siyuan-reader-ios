@@ -220,35 +220,50 @@ struct SectionHeader: View {
 
 // MARK: - 封面
 
-/// 书的封面。三层降级（渐变 / emoji / emoji on 渐变），全部本地生成，零网络。
+/// 封面样式。
+///
+/// 按 docId 稳定散列选择，同一篇文档永远同一个样式——
+/// 不能随机，否则每次进书架「整墙封面重新洗牌」，用户会以为内容变了。
+///
+/// 为什么要多种：渐变本身只有 20 组，而「书」有几十本，
+/// 单靠渐变区分会导致两本书长得一模一样（实测库里就撞过色）。
+/// 换布局比换颜色更能拉开差异，且不影响文字可读性。
+enum CoverStyle: Int {
+  case plain      // 居中书名
+  case topBand    // 顶部色带 + 居中书名
+  case watermark  // 首字水印 + 底部书名
+  case banner     // 底部色块托住书名
+  case emojiHero  // 大 emoji 主视觉
+
+  /// `seed` 复用 FNV 结果，但乘一个质数错开：
+  /// 否则封面配色与布局会被同一个下标绑死，出现「同一批颜色总配同一种版式」。
+  static func resolved(for book: Book) -> CoverStyle {
+    let seed = CoverPalette.index(for: book.id)
+    let mixed = (seed &* 7 &+ 3) % 12
+    if book.emoji != nil, mixed % 3 == 0 { return .emojiHero }
+    let variants: [CoverStyle] = [.plain, .topBand, .watermark, .banner]
+    return variants[mixed % variants.count]
+  }
+}
+
+/// 书的封面（有子文档）。渐变 / emoji / 首字，全部本地生成，零网络。
+///
+/// 单篇文稿**不走这里**，见 `PaperCover`——两者必须有肉眼可辨的差别，
+/// 否则书架上一本书和一篇笔记长得一样，用户没法预期点进去是什么。
+///
+/// 差别做在三层上，一层都不靠颜色（颜色是随机的，靠它区分等于没区分）：
+/// 1. **书脊**：左侧 8pt 压暗条 + 高光细线，这是「实体书」的强符号
+/// 2. **厚度**：右侧留 2pt 暗边，让封面像有厚度的物体而不是一张贴纸
+/// 3. **角标**：右下角「N 章」，文稿没有
 struct BookCover: View {
   let book: Book
 
-  private var titleChars: Int { book.title.count }
-
   var body: some View {
-    ZStack {
-      background
-
-      if let emoji = book.emoji, !emoji.isEmpty {
-        // 有 emoji 用 emoji 当主视觉，书名移到下方小字
-        VStack(spacing: 6) {
-          Text(emoji).font(.system(size: 38))
-          Text(book.title)
-            .font(Typo.coverTitle(chars: titleChars))
-            .foregroundColor(Palette.textOnCover)
-            .lineLimit(3)
-            .multilineTextAlignment(.center)
-        }
-        .padding(.horizontal, 10)
+    Group {
+      if book.kind == .single {
+        PaperCover(book: book)
       } else {
-        Text(book.title)
-          .font(Typo.coverTitle(chars: titleChars))
-          .tracking(titleChars <= 2 ? 4 : 1)
-          .foregroundColor(Palette.textOnCover)
-          .lineLimit(3)
-          .multilineTextAlignment(.center)
-          .padding(.horizontal, 10)
+        VolumeCover(book: book)
       }
     }
     .frame(maxWidth: .infinity)
@@ -257,10 +272,10 @@ struct BookCover: View {
     // 内发光而不是外阴影：外阴影在灰色画布上会显得脏
     .overlay(
       RoundedRectangle(cornerRadius: Metric.coverRadius, style: .continuous)
-        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        .stroke(Color.white.opacity(book.kind == .book ? 0.12 : 0), lineWidth: 1)
     )
     .overlay(alignment: .bottomTrailing) {
-      if book.chapterCount > 0 {
+      if book.kind == .book, book.chapterCount > 0 {
         Text("\(book.chapterCount) 章")
           .font(.system(size: 10, weight: .medium))
           .foregroundColor(.white.opacity(0.85))
@@ -269,6 +284,162 @@ struct BookCover: View {
           .background(Color.black.opacity(0.28), in: Capsule())
           .padding(6)
       }
+    }
+  }
+}
+
+// MARK: - 书（渐变封面）
+
+private struct VolumeCover: View {
+  let book: Book
+
+  private var titleChars: Int { book.title.count }
+  private var style: CoverStyle { CoverStyle.resolved(for: book) }
+
+  private var titleFont: Font {
+    // banner 样式在底部色块里，宽度更充裕，可以放大一档
+    if style == .banner {
+      return .system(size: titleChars <= 4 ? 15 : 13, weight: .semibold, design: .serif)
+    }
+    return Typo.coverTitle(chars: titleChars)
+  }
+
+  /// 首字。水印样式用它做大字底纹。
+  private var initial: String { String(book.title.prefix(1)) }
+
+  var body: some View {
+    ZStack {
+      background
+      decorativeMarks
+      content
+      // 书脊与厚度放在最上层：它们是「这是一本书」的唯一硬信号，
+      // 必须盖在所有装饰之上，不能被渐变或大字号首字冲淡。
+      spine
+    }
+  }
+
+  // MARK: 书脊
+
+  /// 左侧书脊 + 右侧厚度。宽度不随封面尺寸变化（封面在 3 列网格里
+  /// 只有约 103pt 宽），用固定值比用比例更稳。
+  private var spine: some View {
+    HStack(spacing: 0) {
+      // 书脊：压暗 + 一道高光
+      LinearGradient(
+        colors: [Color.black.opacity(0.38), Color.black.opacity(0.10), .clear],
+        startPoint: .leading,
+        endPoint: .trailing
+      )
+      .frame(width: 9)
+      .overlay(alignment: .trailing) {
+        Rectangle()
+          .fill(Color.white.opacity(0.16))
+          .frame(width: 1)
+      }
+      Spacer(minLength: 0)
+      // 右侧厚度：书页的边缘
+      LinearGradient(
+        colors: [.clear, Color.black.opacity(0.16)],
+        startPoint: .leading,
+        endPoint: .trailing
+      )
+      .frame(width: 3)
+    }
+  }
+
+  // MARK: 布局
+
+  @ViewBuilder
+  private var content: some View {
+    switch style {
+    case .emojiHero:
+      VStack(spacing: 6) {
+        Text(book.emoji ?? "📖").font(.system(size: 40))
+        Text(book.title)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundColor(Palette.textOnCover.opacity(0.9))
+          .lineLimit(2)
+          .multilineTextAlignment(.center)
+      }
+      .padding(.horizontal, 8)
+
+    case .topBand:
+      VStack(spacing: 0) {
+        Rectangle()
+          .fill(Color.black.opacity(0.22))
+          .frame(height: 26)
+        Spacer(minLength: 0)
+        titleText
+          .padding(.horizontal, 8)
+        Spacer(minLength: 0)
+      }
+
+    case .watermark:
+      ZStack {
+        Text(initial)
+          .font(.system(size: 74, weight: .bold, design: .serif))
+          .foregroundColor(Color.white.opacity(0.13))
+          .offset(x: 0, y: -2)
+        VStack {
+          Spacer(minLength: 0)
+          titleText
+            .padding(.horizontal, 8)
+          Spacer(minLength: 0)
+        }
+      }
+
+    case .banner:
+      VStack(spacing: 0) {
+        Spacer(minLength: 0)
+        titleText
+          .padding(.horizontal, 8)
+          .padding(.vertical, 8)
+          .frame(maxWidth: .infinity)
+          .background(Color.black.opacity(0.26))
+      }
+
+    case .plain:
+      titleText
+        .padding(.horizontal, 10)
+    }
+  }
+
+  private var titleText: some View {
+    Text(book.title)
+      .font(titleFont)
+      .tracking(titleChars <= 2 ? 4 : 1)
+      .foregroundColor(Palette.textOnCover)
+      .lineLimit(style == .banner ? 2 : 3)
+      .minimumScaleFactor(0.7)
+      .multilineTextAlignment(.center)
+  }
+
+  // MARK: 底纹
+
+  /// 极淡的几何纹样。目的不是装饰，是让相邻两本同色系的书不至于糊成一块。
+  @ViewBuilder
+  private var decorativeMarks: some View {
+    switch style {
+    case .watermark:
+      EmptyView()
+    case .topBand:
+      VStack {
+        Spacer(minLength: 0)
+        HStack(spacing: 5) {
+          ForEach(0..<3, id: \.self) { _ in
+            Circle().fill(Color.white.opacity(0.16)).frame(width: 4, height: 4)
+          }
+        }
+        .padding(.bottom, 8)
+      }
+    default:
+      // 不用 GeometryReader：每个封面都挂一个几何读取器，下拉弹性滚动时
+      // 每帧都要重新测量，40 个格子叠加起来就是可感知的卡顿。
+      // 封面尺寸变化不大，用固定值 + 比例偏移就够了。
+      Circle()
+        .stroke(Color.white.opacity(0.07), lineWidth: 14)
+        .frame(width: 120, height: 120)
+        .offset(x: 34, y: -30)
     }
   }
 
@@ -282,12 +453,89 @@ struct BookCover: View {
   }
 }
 
+// MARK: - 文稿（纸面封面）
+
+/// 单篇文稿的封面：白纸 + 稿纸横线 + 顶部色带。
+///
+/// 刻意**不用**渐变：渐变是「书」的语言，一墙渐变里出现几张白纸，
+/// 一眼就能分出「这是一本书」和「这是一篇稿子」。
+/// 顶部色带取自与书同一套渐变表，所以每篇文稿仍有稳定的个人色。
+///
+/// 与书的三个对立面（见 `BookCover` 注释）：无书脊、无厚度、无章节角标；
+/// 额外加**稿纸横线**和「文稿」字样——横线是「写在纸上」的直白隐喻，
+/// 在 103pt 宽的小卡上依然看得清，而书脊的压暗条在深色渐变上更显眼。
+private struct PaperCover: View {
+  let book: Book
+
+  private var accentColors: [Color] {
+    if let colors = book.coverColors, colors.count >= 2 { return colors }
+    let pair = CoverPalette.gradients[CoverPalette.index(for: book.id)]
+    return [Color(rgb: pair.from), Color(rgb: pair.to)]
+  }
+
+  private var initial: String { String(book.title.prefix(1)) }
+
+  var body: some View {
+    ZStack {
+      Palette.surface
+
+      // 稿纸横线：极淡，只做质感，不抢文字
+      VStack(spacing: 9) {
+        ForEach(0..<9, id: \.self) { _ in
+          Rectangle()
+            .fill(Palette.hairline.opacity(0.7))
+            .frame(height: 0.5)
+        }
+      }
+      .padding(.horizontal, 10)
+      .padding(.top, 22)
+      .padding(.bottom, 26)
+
+      VStack(spacing: 0) {
+        LinearGradient(colors: accentColors, startPoint: .leading, endPoint: .trailing)
+          .frame(height: 6)
+        Spacer(minLength: 0)
+        Text(initial)
+          .font(.system(size: 44, weight: .bold, design: .serif))
+          .foregroundColor(accentColors[0].opacity(0.24))
+        Spacer(minLength: 0)
+        Text("文稿")
+          .font(.system(size: 9, weight: .medium))
+          .tracking(2)
+          .foregroundColor(Palette.textTertiary)
+          .padding(.bottom, 8)
+      }
+
+      // 左侧装订线：稿纸/笔记本的竖红线的克制版本
+      HStack(spacing: 0) {
+        Rectangle()
+          .fill(accentColors[0].opacity(0.35))
+          .frame(width: 1.5)
+          .padding(.vertical, 16)
+          .padding(.leading, 12)
+        Spacer(minLength: 0)
+      }
+    }
+    .overlay(
+      RoundedRectangle(cornerRadius: Metric.coverRadius, style: .continuous)
+        .stroke(Palette.hairline, lineWidth: 1)
+    )
+  }
+}
+
 // MARK: - 书架格子
 
 /// 封面 + 下方书名。书名单独一行而不是压进封面，
 /// 因为算法生成的渐变封面里塞两行小字会糊成一团。
 struct BookCell: View {
   let book: Book
+  /// 推荐区用：一行推荐理由（「最近在读」「3 天前新建」）。非推荐区传 nil。
+  var note: String?
+
+  init(book: Book, note: String? = nil) {
+    self.book = book
+    self.note = note
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
@@ -297,12 +545,83 @@ struct BookCell: View {
         .foregroundColor(Palette.textPrimary)
         .lineLimit(1)
         .truncationMode(.tail)
-      if let subtitle = book.subtitle {
-        Text(subtitle)
+      if let note {
+        Text(note)
           .font(.system(size: 11))
-          .foregroundColor(Palette.textTertiary)
+          .foregroundColor(Palette.accent.opacity(0.85))
           .lineLimit(1)
+      } else if let subtitle = cellSubtitle {
+        // 副标题行带图标：封面本身在 103pt 宽时差别已经很明显，
+        // 但书架密集、缩略图小时靠颜色区分不够，图标是第二重信号。
+        HStack(spacing: 3) {
+          Image(systemName: book.kind == .book ? "book.closed" : "doc.text")
+            .font(.system(size: 9, weight: .medium))
+          Text(subtitle)
+            .font(.system(size: 11))
+            .lineLimit(1)
+        }
+        .foregroundColor(Palette.textTertiary)
       }
     }
+  }
+
+  /// 格子副标题。刻意**不使用** `book.subtitle`：
+  /// 书的封面角标已经写了「N 章」，再用同一句就是重复占位。
+  /// 这里改成全书篇数（角标给不出这个信息），单篇仍用日期。
+  private var cellSubtitle: String? {
+    switch book.kind {
+    case .book:
+      return book.descendantCount > 0 ? "全书 \(book.descendantCount) 篇" : nil
+    case .single:
+      return book.subtitle
+    }
+  }
+}
+
+// MARK: - 散篇入口卡
+
+/// 「散篇」不再是一条通栏按钮，而是**一张卡**：
+/// 视觉上是「一叠纸」——三层错位的白纸边缘暗示这里有多篇。
+/// 做成卡的理由：散篇和书是同级的书架内容，用按钮会把它们降格成「设置项」。
+struct LooseDocsCard: View {
+  let count: Int
+
+  var body: some View {
+    HStack(spacing: 14) {
+      ZStack {
+        ForEach(0..<3, id: \.self) { layer in
+          RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(Palette.surface)
+            .overlay(
+              RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .stroke(Palette.hairline, lineWidth: 1)
+            )
+            .padding(.leading, CGFloat(layer) * 5)
+            .padding(.trailing, CGFloat(2 - layer) * 5)
+            .padding(.top, CGFloat(layer) * 4)
+            .padding(.bottom, CGFloat(2 - layer) * 4)
+        }
+      }
+      .frame(width: 54, height: 62)
+
+      VStack(alignment: .leading, spacing: 3) {
+        Text("散篇")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundColor(Palette.textPrimary)
+        Text("\(count) 篇独立文稿")
+          .font(.system(size: 11))
+          .foregroundColor(Palette.textTertiary)
+      }
+
+      Spacer(minLength: 8)
+
+      Image(systemName: "chevron.right")
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundColor(Palette.textTertiary)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 12)
+    .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
+    .contentShape(RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
   }
 }

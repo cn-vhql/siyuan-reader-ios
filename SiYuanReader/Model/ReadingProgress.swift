@@ -91,6 +91,14 @@ final class ReadingProgress: ObservableObject {
     return Date(timeIntervalSince1970: stamp)
   }
 
+  /// 全部「最近打开」记录：`docId → Unix 时间戳`。
+  ///
+  /// 「为你推荐」需要一次性读全量做排序，逐条调 `lastOpenedAt` 会把
+  /// `UserDefaults` 反序列化 200 次（每次都是一次 plist 解析）。
+  func openedTimestamps() -> [String: TimeInterval] {
+    defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]
+  }
+
   /// 最近打开的一个文档 id（「继续阅读」）
   var mostRecentDocId: String? {
     let map = defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]

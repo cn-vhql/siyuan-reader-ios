@@ -54,6 +54,7 @@ struct ReaderView: View {
     .navigationTitle(currentTitle.isEmpty ? entry.title : currentTitle)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    .hidesTabBar()
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
         Menu {

@@ -33,6 +33,7 @@ open class UITabBar: NSObject {
   public static func appearance() -> UITabBar { UITabBar() }
   public var standardAppearance: UITabBarAppearance?
   public var scrollEdgeAppearance: UITabBarAppearance?
+  public var isHidden: Bool = false
 }
 
 open class UINavigationBar: NSObject {
@@ -44,6 +45,30 @@ open class UINavigationBar: NSObject {
 open class UIApplication: NSObject {
   public static let shared = UIApplication()
   public func open(_ url: URL) {}
+  public var connectedScenes: Set<UIScene> { [] }
+}
+
+open class UIScene: NSObject {
+  public enum ActivationState { case unattached, foregroundInactive, foregroundActive, background }
+  public var activationState: ActivationState { .foregroundActive }
+}
+
+open class UIWindowScene: UIScene {
+  public var windows: [UIWindow] { [] }
+}
+
+open class UIWindow: NSObject {
+  public var isKeyWindow: Bool { false }
+  public var rootViewController: UIViewController?
+}
+
+open class UIViewController: NSObject {
+  public var children: [UIViewController] { [] }
+  public var presentedViewController: UIViewController?
+}
+
+open class UITabBarController: UIViewController {
+  public var tabBar: UITabBar { UITabBar() }
 }
 
 open class UIPasteboard: NSObject {

@@ -21,6 +21,9 @@ struct SearchView: View {
   /// 每次发起新搜索都递增；回来的结果只有在代数匹配时才落地，
   /// 否则「快速改关键词」会让先发后至的旧结果覆盖新结果。
   @State private var searchToken = 0
+  /// 同样的恒定链接：结果行在 `List` 里，点进阅读页后 `onAppear` 写阅读进度
+  /// 会让 `List` 重绘，`NavigationLink` 身份一变就被弹回搜索页（问题 #4）。
+  @State private var route: ReaderEntry?
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -60,11 +63,13 @@ struct SearchView: View {
         List {
           Section {
             ForEach(blocks) { block in
-              NavigationLink {
-                ReaderView(entry: ReaderEntry(docId: block.documentId, title: block.displayTitle))
+              Button {
+                focused = false
+                route = ReaderEntry(docId: block.documentId, title: block.displayTitle)
               } label: {
                 resultRow(block)
               }
+              .buttonStyle(.plain)
             }
           } header: {
             Text("命中 \(matchedBlocks) 处 / \(matchedDocs) 个文档")
@@ -93,11 +98,15 @@ struct SearchView: View {
       }
     }
     .background(Palette.canvas.ignoresSafeArea())
+    .pushDestination($route) { entry in
+      ReaderView(entry: entry)
+    }
     .navigationTitle("搜索")
     .navigationBarTitleDisplayMode(.inline)
     // 书架的根视图把导航栏隐藏了（头部搜索框是自定义的），
     // 每一层 push 目标都必须显式声明要栏，否则 iOS 15 会把隐藏态带下来。
     .navigationBarHidden(false)
+    .hidesTabBar()
     // 进来直接唤起键盘：用户点搜索框就是为了打字，多一次点击没有理由
     .onAppear { focused = true }
   }

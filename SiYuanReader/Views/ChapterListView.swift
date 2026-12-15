@@ -13,6 +13,8 @@ struct ChapterListView: View {
   @ObservedObject var store: ShelfStore
 
   @State private var expanded: Set<String> = []
+  /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
+  @State private var route: ReaderEntry?
 
   var body: some View {
     ZStack {
@@ -35,9 +37,15 @@ struct ChapterListView: View {
           .foregroundColor(Palette.textSecondary)
       }
     }
+    .pushDestination($route) { entry in
+      ReaderView(entry: entry)
+    }
     .navigationTitle(root?.title ?? notebookName)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    // 进到扉页起就收掉底部 tab：从这里往下全是「阅读」上下文，
+    // 底部书架/我 两个 tab 在这条路径上没有任何意义，反而是误触源。
+    .hidesTabBar()
     .onAppear(perform: expandFirstLevel)
   }
 
@@ -57,6 +65,12 @@ struct ChapterListView: View {
 
   // MARK: - 行
 
+  /// 一行目录。
+  ///
+  /// **容器文档**（有子文档、自己没有正文，全库 36/617 篇）不进阅读页：
+  /// 点它只能看到一串书名链接甚至空白，而列表里写着「N 篇」，
+  /// 用户的理解就是「显示 n 篇，点进去没有」（问题 #6）。
+  /// 所以这类行整行都是展开器，箭头方向直接反映展开状态。
   @ViewBuilder
   private func row(_ item: FlatItem) -> some View {
     let node = item.node
@@ -81,25 +95,21 @@ struct ChapterListView: View {
       .buttonStyle(.plain)
       .disabled(!node.hasChildren)
 
-      NavigationLink {
-        ReaderView(entry: ReaderEntry(docId: node.id, title: node.title))
-      } label: {
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(node.title)
-              .font(Self.titleFont(depth: depth))
-              .foregroundColor(depth >= 3 ? Palette.textSecondary : Palette.textPrimary)
-              .lineLimit(2)
-              .multilineTextAlignment(.leading)
-            if node.hasChildren {
-              Text("\(node.descendantCount) 篇")
-                .font(.system(size: 11))
-                .foregroundColor(Palette.textTertiary)
-            }
-          }
-          Spacer(minLength: 4)
+      if node.isContainer {
+        // 容器：整行只负责展开/收起
+        Button {
+          toggle(node)
+        } label: {
+          rowLabel(node, depth: depth, showsDisclosure: true)
         }
-        .padding(.vertical, 11)
+        .buttonStyle(.plain)
+      } else {
+        Button {
+          route = ReaderEntry(docId: node.id, title: node.title)
+        } label: {
+          rowLabel(node, depth: depth, showsDisclosure: false)
+        }
+        .buttonStyle(.plain)
       }
     }
     .padding(.leading, indent(for: depth))
@@ -113,6 +123,47 @@ struct ChapterListView: View {
           .padding(.leading, 30 + CGFloat(min(depth, 2)) * 16)
       }
     }
+  }
+
+  private func rowLabel(_ node: ShelfNode, depth: Int, showsDisclosure: Bool) -> some View {
+    HStack(spacing: 8) {
+      // 目录行也给类型图标：书架格子上用书脊/稿纸区分，
+      // 到这里只剩一行文字（没有封面），需要另一个信号接上。
+      Image(systemName: rowIcon(node))
+        .font(.system(size: 12, weight: .medium))
+        .foregroundColor(depth >= 3 ? Palette.textTertiary : Palette.textSecondary)
+        .frame(width: 16)
+
+      VStack(alignment: .leading, spacing: 2) {
+        Text(node.title)
+          .font(Self.titleFont(depth: depth))
+          .foregroundColor(depth >= 3 ? Palette.textSecondary : Palette.textPrimary)
+          .lineLimit(2)
+          .multilineTextAlignment(.leading)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        if showsDisclosure {
+          Text("分类 · \(node.descendantCount) 篇")
+            .font(.system(size: 11))
+            .foregroundColor(Palette.textTertiary)
+        } else if node.hasChildren {
+          // 有正文又有子文档：进去是正文，章节在里面，标清楚
+          Text("\(node.descendantCount) 篇子文档")
+            .font(.system(size: 11))
+            .foregroundColor(Palette.textTertiary)
+        }
+      }
+      Spacer(minLength: 4)
+    }
+    .padding(.vertical, 11)
+    .padding(.trailing, 14)
+    .contentShape(Rectangle())
+  }
+
+  /// 三种形态，一句话能读出来：能展开的文件夹 / 有正文也有章节的书 / 单篇。
+  private func rowIcon(_ node: ShelfNode) -> String {
+    if node.isContainer { return "folder" }
+    if node.hasChildren { return "book.closed" }
+    return "doc.text"
   }
 
   private func indent(for depth: Int) -> CGFloat {
@@ -167,25 +218,38 @@ struct ChapterListView: View {
 // MARK: - 散篇列表
 
 /// 没有子文档的顶层文档。「实践」笔记本的顶层几乎全是这种。
+///
+/// 按 `notebookId` 取数而不是持有一个 `ShelfSection` 快照：
+/// 书架重算后 section 会被换成新实例，旧快照里的 `looseCount`/docs 就不一致了。
 @MainActor
 struct LooseDocsView: View {
-  let section: ShelfSection
+  let notebookId: String
+  let notebookName: String
   @ObservedObject var store: ShelfStore
 
+  @State private var route: ReaderEntry?
+
   private var docs: [ShelfNode] {
-    store.looseDocs(notebookId: section.id)
+    store.looseDocs(notebookId: notebookId)
   }
 
   var body: some View {
     ZStack {
       Palette.canvas.ignoresSafeArea()
       List(docs, id: \.id) { node in
-        NavigationLink {
-          ReaderView(entry: ReaderEntry(docId: node.id, title: node.title))
+        Button {
+          route = ReaderEntry(docId: node.id, title: node.title)
         } label: {
           HStack(spacing: 10) {
             if let emoji = node.emoji {
               Text(emoji).font(.system(size: 17))
+            } else {
+              // 无 emoji 时给个文稿图标占位，否则这行比相邻行左移 7pt，
+              // 整列标题会参差不齐。
+              Image(systemName: "doc.text")
+                .font(.system(size: 14))
+                .foregroundColor(Palette.textTertiary)
+                .frame(width: 19)
             }
             VStack(alignment: .leading, spacing: 2) {
               Text(node.title)
@@ -200,14 +264,20 @@ struct LooseDocsView: View {
             }
             Spacer(minLength: 0)
           }
+          .contentShape(Rectangle())
           .padding(.vertical, 4)
         }
+        .buttonStyle(.plain)
       }
       .listStyle(.plain)
       .background(Palette.canvas)
     }
-    .navigationTitle("\(section.notebook.name) · 散篇")
+    .pushDestination($route) { entry in
+      ReaderView(entry: entry)
+    }
+    .navigationTitle("\(notebookName) · 散篇")
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
+    .hidesTabBar()
   }
 }
