@@ -16,7 +16,13 @@ struct ShelfView: View {
   /// 而这个错觉正是把树做成两份的起点。）
   @ObservedObject private var store = ShelfStore.shared
   @StateObject private var progress = ReadingProgress.shared
-  @State private var selectedNotebookId: String?
+  /// 顶部 chip 的筛选状态。
+  ///
+  /// 从「只是一个 notebookId」升级成两级，是因为加了「今日」这个**跨笔记本**的筛法：
+  /// 今日更新既是「哪个本子」的问题，也是「什么时候」的问题，两者可以叠加
+  /// （看「AI与技术里今天动过的」）。用 `.today + notebookId` 表达比再开一个
+  /// 布尔量清楚：chip 只是一组互斥的入口，底层条件只有一个。
+  @State private var filter: ShelfFilter = .all
   /// 统一的 push 目标。
   ///
   /// 不用「每个格子一个 NavigationLink」：那样链接会跟着 LazyVGrid 一起被回收，
@@ -37,10 +43,45 @@ struct ShelfView: View {
      GridItem(.flexible(), spacing: Metric.gridSpacing)]
   }
 
-  /// 当前筛选下要显示的笔记本分组
+  /// 当前筛选下要显示的笔记本分组（「今日」会就地换成只含今日文档的分组）
   private var visibleSections: [ShelfSection] {
-    guard let selectedNotebookId else { return store.sections }
-    return store.sections.filter { $0.id == selectedNotebookId }
+    let base = filter.notebookId.map { id in
+      store.sections.filter { $0.id == id }
+    } ?? store.sections
+    guard filter.isToday else { return base }
+    return todaySections(from: base)
+  }
+
+  /// 「今日」筛选：把每个笔记本里**今天创建或更新**的文档挑出来。
+  ///
+  /// 与 `shelfStripItem` 同一套卡片，只是数据源换了——不另做一种列表，
+  /// 否则「今日」会变成一个和书架长得不同的页面，用户得重新学一遍怎么读它。
+  ///
+  /// 挑出来的都是**可读文档**（`todayRows` 已排掉目录页与空文档），
+  /// 所以统一包成 `.single`：点进去直接是正文。这些文档里有些其实有子文档
+  /// （它们是「书」的根），但「今日」问的是「今天读了哪些内容」，
+  /// 把用户丢回一本书的扉页反而是多一次点击。
+  private func todaySections(from base: [ShelfSection]) -> [ShelfSection] {
+    let today = DocDateFormat.dayStamp()   // yyyyMMdd
+    return base.compactMap { section in
+      let rows = store.todayRows(in: section.id, dayStamp: today)
+      guard !rows.isEmpty else { return nil }
+      let books = rows.map { row in
+        Book(
+          id: row.id,
+          title: row.title,
+          notebookId: row.box,
+          notebookName: section.notebook.name,
+          chapterCount: 0,
+          descendantCount: 0,
+          emoji: row.emoji,
+          coverColors: row.coverColors,
+          created: row.created,
+          updated: row.updated
+        )
+      }
+      return ShelfSection(notebook: section.notebook, books: books, looseDocs: [])
+    }
   }
 
   var body: some View {
@@ -57,7 +98,15 @@ struct ShelfView: View {
           VStack(alignment: .leading, spacing: 0) {
             chipRow
             statCards
-            recommendation
+            // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
+            //
+            // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
+            // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
+            // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
+            // 推荐就是在抢位置。
+            if filter == .all {
+              recommendation
+            }
             shelves
           }
           .padding(.bottom, 24)
@@ -135,15 +184,25 @@ struct ShelfView: View {
   private var chipRow: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: Metric.chipSpacing) {
-        FilterChip(title: "全部", isSelected: selectedNotebookId == nil) {
-          selectedNotebookId = nil
+        FilterChip(title: "全部", isSelected: filter == .all) {
+          filter = .all
+        }
+        // 「今日」排在笔记本前面：它是「时间」这一类入口，与下面「笔记本」这一类
+        // 性质不同，放最前面才符合「先时间、再分类」的扫读顺序。
+        FilterChip(title: "今日", isSelected: filter.isToday) {
+          filter = filter.isToday ? .all : .today
         }
         ForEach(store.sections) { section in
           FilterChip(
             title: section.notebook.name,
-            isSelected: selectedNotebookId == section.id
+            isSelected: filter.notebookId == section.id
           ) {
-            selectedNotebookId = selectedNotebookId == section.id ? nil : section.id
+            // 点已选中的本子 = 取消（回到全部）；「今日」状态下点本子
+            // = 今日 + 该本子（两个条件叠加，见 `ShelfFilter`）。
+            let next: ShelfFilter = filter.notebookId == section.id
+              ? (filter.isToday ? .today : .all)
+              : (filter.isToday ? .todayIn(section.id) : .notebook(section.id))
+            filter = next
           }
         }
       }
@@ -332,6 +391,23 @@ struct ShelfView: View {
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 60)
+    } else if filter.isToday && visibleSections.isEmpty {
+      // 「今日」是个**可能为空**的筛选：没有今天动过的文档时，
+      // 页面如果不说话，看起来就像加载失败（一片空白 + 一堆 chip）。
+      // 明确说明「今天还没有」，并给出最可能的下一步。
+      VStack(spacing: 12) {
+        Image(systemName: "sun.max")
+          .font(.system(size: 30, weight: .light))
+          .foregroundColor(Palette.textTertiary)
+        Text("今天还没有改动过的文档")
+          .font(Typo.body)
+          .foregroundColor(Palette.textSecondary)
+        Text("在思源里新建或编辑一篇，就会出现在这里")
+          .font(Typo.caption)
+          .foregroundColor(Palette.textTertiary)
+      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 70)
     } else {
       ForEach(visibleSections) { section in
         if !section.books.isEmpty || !section.looseDocs.isEmpty {
@@ -350,8 +426,8 @@ struct ShelfView: View {
           //
           // 散篇与书仍然同级、同排：`PaperCover` vs `VolumeCover` 的视觉差异
           // 比任何标签都清楚，不需要分成两个区。
-          if isFiltered {
-            // 选中某个笔记本 = 用户想「看全这个本子」，这时横滑反而碍事：
+          if filter.isFiltered || filter.isToday {
+            // 选中某个笔记本（或「今日」）= 用户想「看全这一批」，这时横滑反而碍事：
             // 铺成网格，一屏能扫完、也能直接数出有多少本。
             LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
               ForEach(section.books) { book in
@@ -381,9 +457,11 @@ struct ShelfView: View {
           //
           // 点它 = 筛选到这一个笔记本（chipRow 里对应 chip 高亮，可再点取消），
           // 此时该笔记本改铺**完整网格**——见下面的 `filteredOut` 分支。
-          if selectedNotebookId == nil {
+          // 「今日」下不显示：那一栏本来就只有今天动过的几篇，
+          // 再给一个「查看全部」会指向「这个本子的全部」——与当前语境相反。
+          if !filter.isFiltered && !filter.isToday {
             WideButton("查看全部 \(section.notebook.name)", centered: true) {
-              selectedNotebookId = section.id
+              filter = .notebook(section.id)
             }
             .padding(.horizontal, Metric.sideMargin)
             .padding(.top, 14)
@@ -393,7 +471,7 @@ struct ShelfView: View {
     }
   }
 
-  private var isFiltered: Bool { selectedNotebookId != nil }
+
 
   /// 网格模式下的一个格子（筛选到单个笔记本时用）。
   private func gridItem(_ book: Book) -> some View {
@@ -503,4 +581,37 @@ struct ContinueCard: View {
     .frame(width: 142, height: Metric.statCardHeight, alignment: .leading)
     .background(Palette.surface, in: RoundedRectangle(cornerRadius: Metric.cardRadius, style: .continuous))
   }
+}
+
+// MARK: - 筛选状态
+
+/// 顶部 chip 的筛选条件。
+///
+/// 两个维度：**时间**（今日 / 不限）与**笔记本**（某一个 / 全部）。
+/// 之所以做成一个 `enum` 而不是两个独立变量，是因为 chip 行是**互斥**的一组：
+/// 「全部」「今日」「Agent_MCP」… 任意时刻只有一个是被选中的高亮态。
+/// 两个独立布尔量能表达出「今日 + 全部 + 某个本子同时高亮」这类不存在的高亮组合，
+/// 而枚举在类型层面就排除了它。
+enum ShelfFilter: Equatable {
+  case all
+  case today
+  case notebook(String)
+  case todayIn(String)
+
+  var isToday: Bool {
+    switch self {
+    case .today, .todayIn: return true
+    case .all, .notebook: return false
+    }
+  }
+
+  var notebookId: String? {
+    switch self {
+    case .notebook(let id), .todayIn(let id): return id
+    case .all, .today: return nil
+    }
+  }
+
+  /// 是否已进入某种筛选（决定横滑条要不要改成网格）
+  var isFiltered: Bool { self != .all }
 }

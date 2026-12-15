@@ -53,6 +53,20 @@ enum DocDateFormat {
     return "\(month)月\(day)日"
   }
 
+  /// 今天的 `yyyyMMdd` 前缀，用于「今日」筛选。
+  ///
+  /// 思源的 `created` / `updated` 是 14 位本地时间串，所以「是不是今天」
+  /// 等价于「前 8 位是不是今天的前 8 位」——纯字符串比较，
+  /// 不需要把 617 条时间戳逐个解析成 `Date`（那会比整个筛选还慢）。
+  ///
+  /// 用 `Calendar` 而不是 `DateFormatter`：后者每次创建约 0.1ms，
+  /// 而这里在每次筛选时都会被调用（`todaySections` 按笔记本调多次）。
+  static func dayStamp(_ date: Date = Date()) -> String {
+    let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+    guard let y = c.year, let m = c.month, let d = c.day else { return "" }
+    return String(format: "%04d%02d%02d", y, m, d)
+  }
+
   /// 相对时间：`3天前`。排序展示用，比绝对日期更符合"最近"的语感。
   static func relative(_ raw: String) -> String? {
     guard let date = parsed(raw) else { return nil }

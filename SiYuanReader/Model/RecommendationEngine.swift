@@ -90,6 +90,20 @@ struct RecommendationEngine {
     return result
   }
 
+  /// 正文里噪声（URL / HTML 标签）占比。
+  ///
+  /// 有些文档本身就**几乎全是**链接转储（「常用代码」「西瓜书笔记」实测
+  /// 噪声比 0.86/0.49）——删掉噪声之后剩不下几个字，词袋变成随机采样，
+  /// 相似度自然不可信。这类文档不该进候选池，也不该当种子。
+  ///
+  /// 阈值 0.45 是实测定的：437 篇候选里只有 6 篇超过这个值，
+  /// 降到 0.3 会开始误伤正常的引用型笔记（正文里嵌了代码块与出处链接）。
+  private static func noiseRatio(_ text: String) -> Double {
+    guard !text.isEmpty else { return 1 }
+    let stripped = strippingNoise(text)
+    return 1 - Double(stripped.count) / Double(text.count)
+  }
+
   /// 一篇候选文档。
   struct Doc {
     let id: String
@@ -124,8 +138,13 @@ struct RecommendationEngine {
   // MARK: - 入口
 
   func recommend(_ input: Input) -> [Item] {
-    // 候选：必须有正文。空文档 / 容器在这里被排除。
-    let candidates = input.docs.filter { !$0.sample.trimmingCharacters(in: .whitespaces).isEmpty }
+    // 候选：必须有正文，且不能是「几乎全是链接」的转储。
+    // 空文档 / 容器在这里被排除（第二道保险，SQL 层已按 own > 0 滤过）。
+    let candidates = input.docs.filter { doc in
+      let trimmed = doc.sample.trimmingCharacters(in: .whitespaces)
+      guard !trimmed.isEmpty else { return false }
+      return Self.noiseRatio(doc.sample) <= 0.45
+    }
     guard !candidates.isEmpty else { return [] }
 
     // ① 种子：最近打开的，按时间从近到远
@@ -135,25 +154,11 @@ struct RecommendationEngine {
       .map(\.key)
     let seedSet = Set(seeds)
 
-    // ② 词袋 + IDF
+    // ② 词袋 + IDF（与「相关文档」共用同一套索引，见 `Index`）
     let docs = candidates
-    var bags: [String: [String: Double]] = [:]  // docId → (feature → tf)
-    for doc in docs {
-      bags[doc.id] = termFrequency(doc.sample)
-    }
-
-    // 文档频率：某个 bigram 出现在多少篇文档里
-    var docFreq: [String: Int] = [:]
-    for (_, bag) in bags {
-      for feature in bag.keys {
-        docFreq[feature, default: 0] += 1
-      }
-    }
-    let total = Double(docs.count)
-    let idf: [String: Double] = docFreq.mapValues { df in
-      // 平滑 IDF（加一型），避免除零
-      log((total + 1) / (Double(df) + 1)) + 1
-    }
+    let index = Index(docs: docs, termFrequency: termFrequency)
+    let bags = index.bags
+    let idf = index.idf
 
     // ③ 画像向量 = 种子的 tf-idf 加权和（相似度高的种子权重更大）
     var profile: [String: Double] = [:]
@@ -245,6 +250,105 @@ struct RecommendationEngine {
     }
   }
 
+  // MARK: - 相关文档（阅读页底部）
+
+  /// 「读完这一篇，还可以读什么」。
+  ///
+  /// 与首页推荐共用同一套 bigram/TF-IDF/余弦，区别只在画像的来源：
+  /// 首页是**最近读过的 8 篇**加权，这里是**当前这一篇**自己。所以不需要
+  /// 打开时间、已读记录这些跨文档信号，函数签名也就只有候选集与锚点。
+  ///
+  /// - Parameters:
+  ///   - docId: 当前正在读的文档（返回结果里一定不含它）
+  ///   - docs: 候选池（调用方负责先滤掉目录页 / 空文档 / 噪声转储）
+  ///   - limit: 最多几条。阅读页底部放 3 条——再多就不是「顺手看看」而是列表页了。
+  func related(to docId: String, in docs: [Doc], limit: Int = 3) -> [Item] {
+    let candidates = docs.filter { doc in
+      doc.id != docId && !doc.sample.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    guard candidates.count > 1 else { return [] }
+    guard let anchorBagSource = docs.first(where: { $0.id == docId })?.sample else { return [] }
+
+    let index = Index(docs: candidates, termFrequency: termFrequency)
+    // 锚点也要按同一张 IDF 表加权（它可能不在候选池里，例如候选池预先排除过它）
+    var anchor: [String: Double] = [:]
+    for (feature, tf) in termFrequency(anchorBagSource) {
+      anchor[feature] = tf * (index.idf[feature] ?? 1)
+    }
+    let anchorNorm = sqrt(anchor.values.reduce(0) { $0 + $1 * $1 })
+    guard anchorNorm > 0 else { return [] }
+
+    var items: [Item] = []
+    for doc in candidates {
+      guard let bag = index.bags[doc.id] else { continue }
+      var dot = 0.0
+      var norm = 0.0
+      for (feature, tf) in bag {
+        let weight = tf * (index.idf[feature] ?? 1)
+        norm += weight * weight
+        if let anchorWeight = anchor[feature] {
+          dot += weight * anchorWeight
+        }
+      }
+      guard norm > 0 else { continue }
+      let similarity = dot / (sqrt(norm) * anchorNorm)
+      // 低于这个门槛的一律不出现：随机文档对的相似度 p99 只有 0.049，
+      // 0.02 以下基本等于「共享几个常见字」，写出来是误导。
+      guard similarity > 0.02 else { continue }
+
+      let reason: String
+      if let keyTerm = topSharedFeature(bag: bag, profile: anchor) {
+        reason = "同样讲到「\(keyTerm)」"
+      } else {
+        reason = "内容相近"
+      }
+      items.append(Item(doc: doc, reason: reason, score: similarity * 100))
+    }
+
+    return Array(
+      items.sorted { lhs, rhs in
+        if lhs.score == rhs.score { return lhs.id < rhs.id }
+        return lhs.score > rhs.score
+      }.prefix(limit)
+    )
+  }
+
+  // MARK: - 索引
+
+  /// 全候选集的词袋与 IDF 表。
+  ///
+  /// 抽出来是因为 `recommend`（首页）与 `related`（阅读页底部）用的是**同一套**
+  /// 特征工程，两处各写一遍迟早会改歪一边。IDF 必须在整个候选集上统计，
+  /// 不能只用画像里的文档——否则常见 bigram（「系统」「设计」）不会被压权重，
+  /// 相似度会退化成「谁的文档更长谁更相关」。
+  private struct Index {
+    /// docId → (feature → 次线性 tf)
+    let bags: [String: [String: Double]]
+    /// feature → 平滑 IDF
+    let idf: [String: Double]
+
+    init(docs: [Doc], termFrequency: (String) -> [String: Double]) {
+      var bags: [String: [String: Double]] = [:]
+      bags.reserveCapacity(docs.count)
+      for doc in docs {
+        bags[doc.id] = termFrequency(doc.sample)
+      }
+      var docFreq: [String: Int] = [:]
+      for (_, bag) in bags {
+        for feature in bag.keys {
+          docFreq[feature, default: 0] += 1
+        }
+      }
+      let total = Double(max(docs.count, 1))
+      self.bags = bags
+      // 平滑 IDF（加一型）：分母加一避免除零；分子加一保证 IDF 恒为正，
+      // 使「出现在每篇文档里的 bigram」权重趋近 1 而不是 0。
+      self.idf = docFreq.mapValues { df in
+        log((total + 1) / (Double(df) + 1)) + 1
+      }
+    }
+  }
+
   // MARK: - 特征
 
   /// 把一段文本变成 bigram 词频表。
@@ -311,17 +415,39 @@ struct RecommendationEngine {
     var best: (feature: String, weight: Double)?
     for (feature, tf) in bag {
       guard let profileWeight = profile[feature] else { continue }
-      let weight = tf * profileWeight
-
-      // 优先选「像词」的特征：CJK 双字，或纯字母/数字（说明是完整短词）
-      let isCJK = feature.unicodeScalars.allSatisfy { $0.properties.isIdeographic }
-      let readable = isCJK || feature.count >= 2
-      guard readable else { continue }
+      // 双字 CJK 的「词感」打八折：bigram 天然会切出「的审」「与模」这种
+      // 跨词边界的组合。它们权重常常更高（因为「的」无处不在），
+      // 但作为理由写出来是纯噪声。宁可挑一个权重稍低但更像词的。
+      let penalty = Self.looksLikeWord(feature) ? 1.0 : 0.55
+      let weight = tf * profileWeight * penalty
 
       if best == nil || weight > best!.weight {
         best = (feature, weight)
       }
     }
     return best?.feature
+  }
+
+  /// bigram 是否「像个词」。
+  ///
+  /// 判据只能从字面推，不可能有词典：
+  /// - 拉丁 token（`async`、`swiftui`、`rpa`）本身就是一个词，直接算像；
+  /// - 纯 CJK 双字：排除高频虚字开头/结尾的组合（「的X」「X的」「是和」…）。
+  ///   这些 bigram 在全库权重都高，却几乎从不携带语义。
+  private static func looksLikeWord(_ feature: String) -> Bool {
+    let scalars = Array(feature.unicodeScalars)
+    let isCJK = scalars.allSatisfy { $0.properties.isIdeographic }
+    if !isCJK { return feature.count >= 3 }
+
+    // 虚字表：只挑那些「出现在 bigram 边界上基本等于切错了」的字。
+    // 不追求语言学的完整，够用即可——目标是让理由可读，不是切词正确。
+    let functionChars: Set<Character> = [
+      "的", "了", "是", "在", "与", "和", "或", "也", "就", "都", "而", "及",
+      "这", "那", "有", "个", "被", "把", "对", "为", "以", "于", "从", "到",
+      "地", "得", "着", "们", "上", "下", "中", "不", "很", "会", "能", "要",
+    ]
+    guard scalars.count == 2 else { return false }
+    let chars = scalars.map(Character.init)
+    return !functionChars.contains(chars[0]) && !functionChars.contains(chars[1])
   }
 }

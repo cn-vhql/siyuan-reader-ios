@@ -127,6 +127,17 @@ struct ReaderPayload: Equatable {
   }
 }
 
+/// 阅读页底部「相关内容」的一条。
+///
+/// 单独一个类型（不复用 `RecommendItem`）：这里只需要「id + 标题 + 一行理由」，
+/// 而 `RecommendItem` 带着 `Book`（含封面配色、章节数等）——那些在正文末尾
+/// 一个纯文字条目里都用不到，传过去只会让 WebView 层多背一层模型依赖。
+struct RelatedDoc: Equatable, Identifiable {
+  let id: String
+  let title: String
+  let reason: String
+}
+
 // MARK: - 错误
 
 enum APIError: LocalizedError {

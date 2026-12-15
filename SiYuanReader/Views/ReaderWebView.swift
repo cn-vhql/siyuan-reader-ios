@@ -25,6 +25,12 @@ struct ReaderWebView: UIViewRepresentable {
   /// 在文档顶部继续下拉时触发（→「下一篇」）。
   /// 用可选闭包：不是每个宿主都想要这个手势，不传就相当于不存在。
   var onPullNext: (@MainActor () -> Void)?
+  /// 正文末尾的「相关内容」。空数组 = 清掉（不显示）。
+  ///
+  /// 与 `payload` 分开传：正文是同步就绪的（一个请求），而相关内容要先在
+  /// 全库上算相似度。绑在一起会让「正文显示」等「推荐算完」，
+  /// 而算推荐恰恰是最慢的一步。
+  var related: [RelatedDoc] = []
 
   func makeCoordinator() -> Coordinator {
     Coordinator(self)
@@ -59,6 +65,7 @@ struct ReaderWebView: UIViewRepresentable {
     context.coordinator.applyTheme(isDark)
     context.coordinator.applyBottomInset(bottomInset)
     context.coordinator.apply(payload: payload)
+    context.coordinator.applyRelated(related)
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -82,6 +89,9 @@ struct ReaderWebView: UIViewRepresentable {
     /// 已渲染内容的指纹（docId + 正文长度 + 内容哈希），用于避免重复注入大段 Markdown。
     /// 哈希用 Swift 的 Hasher（每次进程启动种子不同，但对「同一次运行内比较」完全够用）。
     private var renderedKey: String?
+    /// 上一次下发的「相关内容」指纹。`updateUIView` 在每次 SwiftUI 重绘时都会
+    /// 被调用，没有这个就相当于反复 remove + append 同一个 DOM 节点。
+    private var appliedRelatedKey: String?
     /// 视图已销毁。WebKit 的回调可能晚于 dismantle 到达，必须挡住，
     /// 否则会对已释放的 webView 调 evaluateJavaScript。
     private var isTornDown = false
@@ -149,7 +159,30 @@ struct ReaderWebView: UIViewRepresentable {
       let key = Self.key(for: payload)
       if renderedKey == key { return }
       renderedKey = key
+      // 正文重渲染时 JS 会清掉相关内容块，所以指纹也要作废，
+      // 否则同一批推荐（id 未变）会被指纹挡掉、永远不再显示。
+      appliedRelatedKey = nil
       render(payload)
+    }
+
+    /// 下发「相关内容」。
+    ///
+    /// 用 id 序列做指纹去重：`updateUIView` 在每次 SwiftUI 重绘时都会跑，
+    /// 没有这层判断就等于反复 remove + append 同一个 DOM 节点（列表会闪）。
+    /// `force` 只在「正文刚重渲染」时用——那时 JS 侧的 `render()` 已经
+    /// 调过 `clearRelated()`，DOM 确实空了，必须重发。
+    func applyRelated(_ items: [RelatedDoc], force: Bool = false) {
+      guard !isTornDown, let webView, isPageReady else { return }
+      // 指纹只由 id 序列构成：内容相同（同一批文档）就不必重画。
+      let key = items.map(\.id).joined(separator: "|")
+      if !force, key == appliedRelatedKey { return }
+      appliedRelatedKey = key
+      let payload = items.map { ["id": $0.id, "title": $0.title, "reason": $0.reason] }
+      guard
+        let data = try? JSONSerialization.data(withJSONObject: payload),
+        let json = String(data: data, encoding: .utf8)
+      else { return }
+      webView.evaluateJavaScript("window.ReaderApp.setRelated(\(json));", completionHandler: nil)
     }
 
     private static func key(for payload: ReaderPayload) -> String {
@@ -200,8 +233,11 @@ struct ReaderWebView: UIViewRepresentable {
         if let pending = pendingPayload {
           pendingPayload = nil
           renderedKey = Self.key(for: pending)
+          appliedRelatedKey = nil
           render(pending)
         }
+        // 相关内容可能比页面就绪更早算好，补发一次。
+        applyRelated(parent.related, force: true)
       case "siyuanLink":
         if let href = body["href"] as? String { parent.onSiYuanLink(href) }
       case "externalLink":

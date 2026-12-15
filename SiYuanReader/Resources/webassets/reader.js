@@ -499,6 +499,11 @@
 
       renderMermaid(ROOT);
 
+      // 「相关内容」由原生算好后通过 `setRelated` 单独下发：
+      // 它是**异步**的（要在全库上算相似度），不能卡住正文渲染。
+      // 重渲染时先清掉上一轮的，否则同一篇文档会叠出两份推荐。
+      clearRelated();
+
       // 恢复滚动位置（同文档重渲染时）
       if (typeof options.scrollY === 'number' && options.scrollY > 0) {
         window.scrollTo(0, options.scrollY);
@@ -523,10 +528,67 @@
     document.documentElement.style.setProperty('--bottom-inset', px + 'px');
   }
 
+  // ---------------------------------------------------------------- 相关内容
+
+  /** 移除上一轮的相关内容块（没有就什么都不做） */
+  function clearRelated() {
+    var old = document.getElementById('related-block');
+    if (old && old.parentNode) { old.parentNode.removeChild(old); }
+  }
+
+  /**
+   * 在正文末尾渲染「相关内容」。
+   *
+   * items: [{ id, title, reason }]
+   *
+   * 点击不直接用 `<a href>`：这些是思源文档 id，不是 URL，WebView 无法自行跳转，
+   * 必须回传原生（复用既有的 `siyuanLink` 通道，原生那条路径已经处理了
+   * 「当前文档内跳转」等边界情况）。
+   */
+  function setRelated(items) {
+    clearRelated();
+    if (!items || !items.length) { return; }
+
+    var wrap = document.createElement('div');
+    wrap.id = 'related-block';
+    wrap.className = 'related-block';
+
+    var title = document.createElement('div');
+    title.className = 'related-title';
+    title.textContent = '相关内容';
+    wrap.appendChild(title);
+
+    items.forEach(function (item) {
+      var row = document.createElement('a');
+      row.className = 'related-item';
+      // 保留真实 href 以便长按/辅助功能识别为链接，但点击被上面的
+      // 全局 capture 监听器拦下（data-siyuan-href 优先）。
+      row.setAttribute('data-siyuan-href', 'siyuan://blocks/' + item.id);
+      row.setAttribute('href', '#');
+
+      var head = document.createElement('div');
+      head.className = 'related-head';
+      head.textContent = item.title;
+      row.appendChild(head);
+
+      if (item.reason) {
+        var reason = document.createElement('div');
+        reason.className = 'related-reason';
+        reason.textContent = item.reason;
+        row.appendChild(reason);
+      }
+
+      wrap.appendChild(row);
+    });
+
+    ROOT.appendChild(wrap);
+  }
+
   window.ReaderApp = {
     render: render,
     setTheme: setTheme,
     setBottomInset: setBottomInset,
+    setRelated: setRelated,
     error: renderError
   };
 

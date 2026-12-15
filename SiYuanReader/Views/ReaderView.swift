@@ -35,6 +35,8 @@ struct ReaderView: View {
   @State private var toast: String?
   /// 同目录下的下一篇。由 `ShelfStore.shared` 的树算一次快照，不订阅它。
   @State private var nextEntry: ReaderEntry?
+  /// 正文末尾的「相关内容」。同样只取一次快照，不订阅 store。
+  @State private var related: [RelatedDoc] = []
 
   /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
   @State private var sessionStart: Date?
@@ -178,7 +180,8 @@ struct ReaderView: View {
           bottomInset: contentInset,
           onSiYuanLink: handleSiYuanLink,
           onExternalLink: openExternal,
-          onPullNext: { goToNext() }
+          onPullNext: { goToNext() },
+          related: related
         )
 
         if isLoading {
@@ -341,6 +344,11 @@ struct ReaderView: View {
       // 放在 `load` 里而不是各个调用点：就地跳转（handleSiYuanLink）、
       // 阅读历史回退、点「下一篇」三条路径都会走这里，一处维护不会漏。
       nextEntry = Self.nextEntry(after: docId)
+      // 相关内容同理放在这里。先清空再算：
+      // ① 不给上一篇的推荐留在新正文下面（错配比没有更糟）；
+      // ② 它是全库相似度计算，可能要几十毫秒，不能挡着正文上屏。
+      related = []
+      scheduleRelated(for: docId)
       // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇。
       // 此时闸门关着（阅读页在屏），这次写入不会发布——也不会把导航栈弹掉。
       ReadingProgress.shared.markOpened(docId: docId)
@@ -350,6 +358,32 @@ struct ReaderView: View {
     }
 
     isLoading = false
+  }
+
+  /// 异步算「相关内容」，算完再交给 WebView。
+  ///
+  /// 用 `Task.detached` 把 CPU 部分挪出主线程：候选池是 437 篇、
+  /// 每篇 400 个 bigram，两两算相似度在主线程上会让刚上屏的正文卡一下
+  /// （尤其在老设备上）。`ShelfStore.shared` 与 `RecommendationEngine`
+  /// 都是纯值计算，不涉及 UI，detach 出去是安全的。
+  ///
+  /// 结果回主线程前先核对「当前文档有没有变」：用户在几十毫秒内点走
+  /// 是可能的，那时这批推荐已经属于上一篇，写进去就是错配。
+  private func scheduleRelated(for docId: String) {
+    // ① 主线程：取候选池快照（`ShelfStore` 是 `@MainActor`，只有这里能读它）
+    let snapshot = ShelfStore.shared.relatedCandidateSnapshot()
+    // ② 后台：纯相似度计算（437 篇 × 每篇 400 个 bigram）
+    // ③ 主线程：映射回标题并核对当前文档
+    Task {
+      let hits = await Task.detached(priority: .utility) {
+        ShelfStore.relatedItemIds(in: snapshot, to: docId, limit: 3)
+      }.value
+      guard currentDocId == docId else { return }
+      related = hits.compactMap { hit in
+        guard let node = ShelfStore.shared.node(for: hit.id) else { return nil }
+        return RelatedDoc(id: hit.id, title: node.title, reason: hit.reason)
+      }
+    }
   }
 
   private func goBackInHistory() {

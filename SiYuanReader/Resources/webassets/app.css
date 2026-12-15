@@ -68,6 +68,63 @@ h5, h6 { font-size: 1em; color: var(--fg-soft); }
 
 p { margin: 0.75em 0; }
 
+/* ---- 相关内容（阅读页底部，由 reader.js 注入） ----
+ *
+ * 放在正文流**末尾**而不是原生 overlay：
+ * 读到文章最后一自然段时，「还可以读什么」才有意义；固定悬浮的条会一直
+ * 挡着正文。所以这里只是 body 里多出来的最后一段，跟着滚到底自然出现。
+ *
+ * 上边距给足（40px）+ 一条细分隔线：视觉上把「正文结束」和「另一批内容」
+ * 切开，否则读者会以为这是文章自己的章节。 */
+.related-block {
+  margin-top: 40px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+
+.related-block .related-title {
+  font-size: 0.95em;
+  font-weight: 650;
+  color: var(--fg);
+  margin: 0 0 14px;
+  letter-spacing: 0.01em;
+}
+
+.related-item {
+  display: block;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  text-decoration: none;
+  color: inherit;
+}
+
+.related-item:active { opacity: 0.65; }
+
+.related-item .related-head {
+  font-size: 0.95em;
+  font-weight: 600;
+  color: var(--fg);
+  line-height: 1.4;
+  /* 两行：标题长了要能读完，但也不能让一条推荐占掉半屏 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.related-item .related-reason {
+  margin-top: 4px;
+  font-size: 0.8em;
+  color: var(--fg-soft);
+  line-height: 1.4;
+}
+
+/* 最后一条不留底边距：它下面紧接 body 的 padding-bottom，
+ * 留着会让文末多出一段说不清来源的空白。 */
+.related-item:last-child { margin-bottom: 0; }
+
 a { color: var(--accent); text-decoration: none; }
 a:active { opacity: .6; }
 

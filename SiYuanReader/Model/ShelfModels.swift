@@ -565,19 +565,7 @@ final class ShelfStore: ObservableObject {
     //    有 77 个块、以「📄 项目沟通管理」这样的一行行链接为主体，
     //    内容相似度算出来很高（它把子文档标题全抄了一遍），
     //    于是一度排在「与你读过的『审批流』相关」第一位——推一篇目录毫无意义。
-    let docs: [RecommendationEngine.Doc] = documents
-      .filter { $0.ownBlockCount > 0 && !$0.sample.isEmpty && !$0.isIndexDocument }
-      .map { row in
-        RecommendationEngine.Doc(
-          id: row.id,
-          title: row.title,
-          notebookId: row.box,
-          notebookName: notebookNames[row.box] ?? "",
-          sample: row.sample,
-          created: row.created,
-          updated: row.updated
-        )
-      }
+    let docs = readableDocs()
 
     guard !docs.isEmpty else {
       recommendPool = []
@@ -643,6 +631,97 @@ final class ShelfStore: ObservableObject {
     recommendation = batches.isEmpty
       ? nil
       : ShelfRecommendation(items: batches[0], index: 0)
+  }
+
+  /// 某笔记本里「今天创建或更新」的文档，按更新时间降序。
+  ///
+  /// 直接扫 `documents`（全库扁平快照）而不是遍历 `trees`：树只有顶层，
+  /// 而「今日」要的是任意深度的文档——深在「/AI与技术/产业与趋势/…/某篇」
+  /// 也是一篇今天改过的文章。
+  ///
+  /// 用 14 位时间串的前 8 位做字符串前缀比较，不解析成 `Date`：
+  /// 全库 617 条，逐个 `DocDateFormat.parsed` 是几百次 `Calendar` 构造，
+  /// 而前缀比较只是一次 `hasPrefix`。
+  func todayRows(in notebookId: String, dayStamp: String) -> [ShelfRow] {
+    guard !dayStamp.isEmpty else { return [] }
+    return documents
+      .filter { $0.box == notebookId }
+      // 文档本身要有正文：目录页「今天被动过」通常只是子文档变了，
+      // 用户点进去看不到任何新内容。
+      .filter { $0.ownBlockCount > 0 && !$0.isIndexDocument }
+      .filter { row in
+        (row.updated ?? "").hasPrefix(dayStamp) || (row.created ?? "").hasPrefix(dayStamp)
+      }
+      .sorted { lhs, rhs in
+        (lhs.updated ?? "") > (rhs.updated ?? "")
+      }
+  }
+
+  /// 全库「真正可读」的文档，映射成推荐引擎的输入类型。
+  ///
+  /// 首页推荐与阅读页「相关文档」共用这一个候选池——过滤条件只写一次，
+  /// 两处就不会出现「首页滤掉了目录 / 底部推荐没滤」这种不一致。
+  private func readableDocs() -> [RecommendationEngine.Doc] {
+    documents
+      .filter { $0.ownBlockCount > 0 && !$0.sample.isEmpty && !$0.isIndexDocument }
+      .map { row in
+        RecommendationEngine.Doc(
+          id: row.id,
+          title: row.title,
+          notebookId: row.box,
+          notebookName: notebookNames[row.box] ?? "",
+          sample: row.sample,
+          created: row.created,
+          updated: row.updated
+        )
+      }
+  }
+
+  /// 与某一篇内容相近的其他文档（阅读页底部「相关内容」）。
+  ///
+  /// 返回 `Book` 而不是引擎的 `RecommendItem`：阅读页只需要「点一下能打开」，
+  /// 不需要推荐位那套理由文案与打分。`chapterCount` 置 0 让它按单篇打开。
+  ///
+  /// 候选池里**不含**当前文档自身（`related` 内部也会再排一次），
+  /// 且沿用与首页相同的三道过滤：空文档、目录页、噪声转储。
+  /// 只算「哪几篇 + 什么理由」，不碰 UI 模型——这一步可以挪到后台线程。
+  ///
+  /// 拆成两步是因为 `ShelfStore` 是 `@MainActor`：`Task.detached` 里不能直接
+  /// 调它的方法。所以先在主线程取出纯值快照（`readableDocs()` 只是数组映射），
+  /// 再把纯计算交给 `RecommendationEngine`（它是 struct，没有 actor 归属）。
+  nonisolated static func relatedItemIds(
+    in docs: [RecommendationEngine.Doc],
+    to docId: String,
+    limit: Int = 3
+  ) -> [(id: String, reason: String)] {
+    RecommendationEngine()
+      .related(to: docId, in: docs, limit: limit)
+      .map { (id: $0.doc.id, reason: $0.reason) }
+  }
+
+  /// 主线程侧：取候选快照（供后台算），算完再用 `books(for:)` 映射回卡片。
+  func relatedCandidateSnapshot() -> [RecommendationEngine.Doc] {
+    readableDocs()
+  }
+
+  func relatedDocs(to docId: String, limit: Int = 3) -> [(book: Book, reason: String)] {
+    let items = RecommendationEngine().related(to: docId, in: readableDocs(), limit: limit)
+    return items.compactMap { item in
+      guard let node = node(for: item.doc.id) else { return nil }
+      let book = Book(
+        id: node.id,
+        title: node.title,
+        notebookId: node.notebookId,
+        notebookName: notebookNames[node.notebookId] ?? "",
+        chapterCount: 0,
+        descendantCount: 0,
+        emoji: node.emoji,
+        coverColors: node.coverColors,
+        created: node.created,
+        updated: node.updated
+      )
+      return (book, item.reason)
+    }
   }
 
   /// 文档 id → 可打开的书卡壳。
