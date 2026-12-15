@@ -149,15 +149,15 @@ extension TopBar where Trailing == EmptyView {
 
 // MARK: - 侧滑返回
 
-/// 隐藏系统导航栏之后，把「侧滑返回」重新接上。
+/// 隐藏系统导航栏之后，把「左侧边缘侧滑返回」重新接上。
 ///
-/// `UINavigationController` 的 `interactivePopGestureRecognizer` 在导航栏隐藏时
-/// 行为不可靠（iOS 15 实测两种都有：有时被关掉，有时留着 enabled 但在根页也会 begin，
-/// 把导航栈拖成半开、界面卡死）。两者都不能接受：前者丢掉唯一的返回手势，
-/// 后者是一个真 bug。
+/// 不走 `interactivePopGestureRecognizer` 的 delegate 替换：iOS 26/27 的
+/// SwiftUI `NavigationView`（`StyleContextSplitViewNavigationController`）上，
+/// 实测 delegate 换成自己、`isEnabled` 保持 `true`，手势照样不会触发。
 ///
-/// 所以这里**总是**接管：替换 delegate 并给一个 `count > 1` 的守卫。
-/// 这是隐藏导航栏场景下被反复使用的标准做法。
+/// 所以：关掉系统那个手势（避免它和我们的手势双弹），自己在导航控制器视图上
+/// 挂一个 `UIScreenEdgePanGestureRecognizer`，识别成功后 `popViewController(animated:)`。
+/// 每个导航控制器只挂一个（协调器用 associated object 挂在 nav 上）。
 struct SwipeBackEnabler: UIViewRepresentable {
   func makeUIView(context: Context) -> UIView {
     GestureHost()
@@ -166,15 +166,8 @@ struct SwipeBackEnabler: UIViewRepresentable {
   func updateUIView(_ uiView: UIView, context: Context) {}
 
   /// 一个零尺寸的探针视图。它唯一的作用是**在挂上窗口后**沿着响应链
-  /// 找到自己所在的 `UINavigationController`。
-  ///
-  /// 不用 `UIViewControllerRepresentable` + `viewDidAppear`：`UIView` 的
-  /// `didMoveToWindow` 时机一样晚（那时导航栈已经建好），但少一层控制器包装——
-  /// 多塞一个 `UIViewController` 进不归我们管的层级，在 iOS 15 的
-  /// `NavigationView` 里是不必要且不可控的（它也会被参与导航栈查询）。
+  /// 找到自己所在的 `UINavigationController`，把侧滑手势接上。
   private final class GestureHost: UIView {
-    private let proxy = PopGestureProxy()
-
     override func didMoveToWindow() {
       super.didMoveToWindow()
       guard window != nil else { return }
@@ -185,17 +178,7 @@ struct SwipeBackEnabler: UIViewRepresentable {
 
     private func install() {
       guard let nav = findNavigationController() else { return }
-      guard let gesture = nav.interactivePopGestureRecognizer else { return }
-      // **总是接管**，且只装上一次（`gesture.delegate === proxy` 就说明已经装过）。
-      //
-      // 为什么不写成「只在 `!gesture.isEnabled` 时才接管」：iOS 15 在导航栏被隐藏时
-      // 有时把手势留着 enabled、但系统那个 delegate 在不该 begin 的时候 begin
-      // （在根页侧滑把导航栈拖成半开、界面卡死）。判断条件不能只看 enabled——
-      // 必须自己接管并给一个 `count > 1` 的守卫。
-      if gesture.delegate === proxy { return }
-      proxy.nav = nav
-      gesture.delegate = proxy
-      gesture.isEnabled = true
+      swipeBackCoordinator(for: nav).install(on: nav)
     }
 
     private func findNavigationController() -> UINavigationController? {
@@ -213,8 +196,46 @@ struct SwipeBackEnabler: UIViewRepresentable {
   }
 }
 
-private final class PopGestureProxy: NSObject, UIGestureRecognizerDelegate {
-  weak var nav: UINavigationController?
+/// 每个 `UINavigationController` 一个：持有侧滑手势并执行 pop。
+private var swipeBackCoordinatorKey: UInt8 = 0
+
+private func swipeBackCoordinator(for nav: UINavigationController) -> SwipeBackCoordinator {
+  if let existing = objc_getAssociatedObject(nav, &swipeBackCoordinatorKey) as? SwipeBackCoordinator {
+    return existing
+  }
+  let coordinator = SwipeBackCoordinator()
+  objc_setAssociatedObject(nav, &swipeBackCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  return coordinator
+}
+
+private final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate {
+  private weak var nav: UINavigationController?
+  private weak var edgePan: UIScreenEdgePanGestureRecognizer?
+
+  func install(on nav: UINavigationController) {
+    self.nav = nav
+    // 系统手势在隐藏导航栏的 SwiftUI 导航栈里不可靠，关掉以免双弹。
+    nav.interactivePopGestureRecognizer?.isEnabled = false
+    guard edgePan == nil else { return }
+
+    let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+    pan.edges = .left
+    pan.maximumNumberOfTouches = 1
+    pan.delegate = self
+    nav.view.addGestureRecognizer(pan)
+    edgePan = pan
+  }
+
+  @objc private func handlePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+    guard let nav else { return }
+    guard gesture.state == .ended else { return }
+    guard nav.viewControllers.count > 1 else { return }
+    let translation = gesture.translation(in: nav.view).x
+    let velocity = gesture.velocity(in: nav.view).x
+    // 拖动足够远或有足够的左滑速度就返回。失败（几乎没动）就忽略。
+    guard translation > 60 || velocity > 500 else { return }
+    nav.popViewController(animated: true)
+  }
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     (nav?.viewControllers.count ?? 0) > 1

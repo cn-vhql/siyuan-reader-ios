@@ -960,13 +960,17 @@ let bottomDeficit = Metric.tabBarHeight                               // 一级�
 
 改成**只留一层** `HStack(alignment: .center)`：`frame(height: 44)` 与其它页 `TopBar` 同高（切 tab 时内容不跳），两个元素因 `.center` 对齐而天然共用中轴。右侧少让 10pt（40pt 图标框有内白，同用 20pt 会让图标看上去往里缩）。
 
-#### 侧滑返回必须自己接
+#### 侧滑返回必须自己接（第三次修正：自己挂手势）
 
 导航栏隐藏后，`interactivePopGestureRecognizer` 的行为不可靠：iOS 15 实测两种都有——有时被关掉（手势丢失），有时留着 enabled 但在**根页**也会 begin（把导航栈拖成半开、界面卡死）。
 
-所以 `SwipeBackEnabler` **总是**接管：沿响应链找到 `UINavigationController`，替换 `interactivePopGestureRecognizer.delegate`，给一个 `viewControllers.count > 1` 的 `shouldBegin` 守卫。这是隐藏导航栏场景下被反复使用的标准做法。
+第二版是「替换 `interactivePopGestureRecognizer.delegate` 并保证 `isEnabled = true`」——这是网上最流行的做法。但在真机（用户反馈）上侧滑依旧无效；模拟器上日志显示 delegate 确实换成了自己的、`isEnabled` 一直 `true`，XCUITest 边缘拖拽却也能通过（测量有噪声，不能全信）。
 
-它用 `UIViewRepresentable` + 零尺寸探针视图（`didMoveToWindow` → 延迟一拍 → 沿 responder 链找 nav controller），而不是 `UIViewControllerRepresentable`——往不属于我们的层级里塞一个 `UIViewController`，在 iOS 15 的 `NavigationView` 里是不必要且不可控的（它也会被参与导航栈查询）。
+现在（第三版）**不再依赖系统那个手势**：`SwipeBackCoordinator` 关掉 `interactivePopGestureRecognizer`，自己在 `nav.view` 上挂一个 `UIScreenEdgePanGestureRecognizer(edges: .left)`，`.ended` 时若位移 > 60 或速度 > 500 就 `nav.popViewController(animated: true)`。协调器用 associated object 挂在 nav 上，每个导航控制器只挂一个手势。
+
+它仍用 `UIViewRepresentable` + 零尺寸探针视图（`didMoveToWindow` → 延迟一拍 → 沿 responder 链找 nav controller），而不是 `UIViewControllerRepresentable`——往不属于我们的层级里塞一个 `UIViewController`，在 iOS 15 的 `NavigationView` 里是不必要且不可控的（它也会被参与导航栈查询）。
+
+XCUITest 验证：模拟器（iPhone 17 / iOS 27.3）从扉页、阅读页各自边缘右拖都能 pop 回上一层，pop 之后 SwiftUI 路由状态同步正常。
 
 #### 顺带：主题切换移到「我」tab 右上角
 
