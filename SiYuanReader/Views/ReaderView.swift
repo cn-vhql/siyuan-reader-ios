@@ -33,6 +33,8 @@ struct ReaderView: View {
   @State private var errorText: String?
   @State private var history: [(id: String, title: String)] = []
   @State private var toast: String?
+  /// 同目录下的下一篇。由 `ShelfStore.shared` 的树算一次快照，不订阅它。
+  @State private var nextEntry: ReaderEntry?
 
   /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
   @State private var sessionStart: Date?
@@ -140,24 +142,57 @@ struct ReaderView: View {
 
   // MARK: - 子视图
 
-  private func readerContent(api: SiYuanAPI, payload: ReaderPayload) -> some View {
-    ZStack(alignment: .top) {
-      ReaderWebView(
-        api: api,
-        payload: payload,
-        isDark: colorScheme == .dark,
-        onSiYuanLink: handleSiYuanLink,
-        onExternalLink: openExternal
-      )
-      .ignoresSafeArea(edges: .bottom)
+  /// 「下一篇」条的高度。Swift 侧布局与 JS 侧底部留白必须用同一个数，
+  /// 否则会出现「最后一行被条遮住」或「条下面多一截空白」。
+  private static let nextBarHeight: CGFloat = 52
 
-      if isLoading {
-        ProgressView()
-          .padding(8)
-          .background(Color(.systemBackground).opacity(0.85), in: Capsule())
-          .padding(.top, 8)
+  private func readerContent(api: SiYuanAPI, payload: ReaderPayload) -> some View {
+    // `GeometryReader` 外层 `ignoresSafeArea(.bottom)`：
+    // 这样它的 frame 铺到屏幕底，「下一篇」条才能用 `padding(.bottom: homeInset)`
+    // 精确地落在**家指示条上方**；同时 `geo.size` 会随转屏变化触发重算。
+    //
+    // 但这个环境下 `geo.safeAreaInsets` 已被归零（外面忽略了），所以底部安全区
+    // 不从 geo 读，而是读 **window 的屏幕级安全区**（`TabBarController.windowBottomInset`）：
+    // 它不含 tab bar 那 49pt，正好就是「隐藏 tab 之后页面还该让出多少」。
+    GeometryReader { geo in
+      _ = geo.size  // 转屏时靠它触发重算（安全区已在下面重新读取）
+      let homeInset = TabBarController.windowBottomInset
+      let contentInset = homeInset + (nextEntry == nil ? 0 : Self.nextBarHeight)
+
+      ZStack(alignment: .top) {
+        // 纸色铺底。正文 webView 不再自己 `ignoresSafeArea`：
+        // 父层已经铺到底了，它跟着铺到底即可，平色纸就一直延伸到
+        // 家指示条下面，暗色下也不会在「下一篇」条下方露一条黑。
+        //
+        // webView 自身**不给底部 padding**：让位全交给 JS 的 `body { padding-bottom }`。
+        // 两边都留会双重留空——正文末尾凭空多出一大段空白。
+        Palette.paper
+
+        ReaderWebView(
+          api: api,
+          payload: payload,
+          isDark: colorScheme == .dark,
+          bottomInset: contentInset,
+          onSiYuanLink: handleSiYuanLink,
+          onExternalLink: openExternal,
+          onPullNext: { goToNext() }
+        )
+
+        if isLoading {
+          ProgressView()
+            .padding(8)
+            .background(Color(.systemBackground).opacity(0.85), in: Capsule())
+            .padding(.top, 8)
+        }
+      }
+      .overlay(alignment: .bottom) {
+        if let nextEntry {
+          nextDocBar(nextEntry)
+            .padding(.bottom, homeInset)
+        }
       }
     }
+    .ignoresSafeArea(edges: .bottom)
   }
 
   private func errorView(_ message: String) -> some View {
@@ -188,6 +223,74 @@ struct ReaderView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
+  // MARK: - 下一篇
+
+  /// 底部「下一篇」条。
+  ///
+  /// 只给「同目录」下的下一篇，不跨目录：读完一本书的最后一章不应该跳到
+  /// 另一本书的第一章（那会让「下一篇」变成不可预测的传送门）。
+  /// 没有下一篇时整条不显示，也就不占高度。
+  private func nextDocBar(_ next: ReaderEntry) -> some View {
+    Button {
+      goToNext()
+    } label: {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("下一篇")
+            .font(.system(size: 11))
+            .foregroundColor(Palette.textTertiary)
+          Text(next.title)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundColor(Palette.textPrimary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+        }
+        Spacer(minLength: 8)
+        Image(systemName: "chevron.forward")
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundColor(Palette.accent)
+      }
+      .padding(.horizontal, 16)
+      .frame(maxWidth: .infinity)
+      .frame(height: Self.nextBarHeight)
+      // 用纸色而不是 `surface`：这条紧贴在正文下面，必须和正文同色，
+      // 否则底部会出现一条比纸更白（暗色下更亮）的带子，像多了一格 toolbar。
+      .background(Palette.paper)
+      .overlay(alignment: .top) {
+        Rectangle().fill(Palette.hairline).frame(height: Metric.hairlineWidth)
+      }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+
+  /// 当前文档在同目录下的下一篇。
+  ///
+  /// **只读一次 `ShelfStore.shared`，不用 `@ObservedObject`。**
+  /// 阅读页在深栈顶端，订一个带 4 个 `@Published` 的 store 等于给自己
+  /// 开一条被弹掉的路（同 `ChapterListView` 去掉 `store` 的理由）。
+  /// 树只在书架刷新时变，而读文档期间书架不刷新，所以快照足够。
+  ///
+  /// 跳过容器文档（有子文档但自己没正文）：把它当「下一篇」会进入空白页。
+  private static func nextEntry(after docId: String) -> ReaderEntry? {
+    let siblings = ShelfStore.shared.siblings(of: docId)
+    guard let index = siblings.firstIndex(where: { $0.id == docId }) else { return nil }
+    for node in siblings.dropFirst(index + 1) where !node.isContainer {
+      return ReaderEntry(node: node)
+    }
+    return nil
+  }
+
+  private func goToNext() {
+    guard let next = nextEntry else {
+      showToast("已是同目录的最后一篇")
+      return
+    }
+    Task {
+      await load(docId: next.docId, title: next.title, recordHistory: true)
+    }
+  }
+
   // MARK: - 加载
 
   private func load(docId: String, title: String? = nil, recordHistory: Bool = false) async {
@@ -208,6 +311,9 @@ struct ReaderView: View {
       payload = loaded
       currentDocId = docId
       currentTitle = loaded.title.isEmpty ? (title ?? entry.title) : loaded.title
+      // 放在 `load` 里而不是各个调用点：就地跳转（handleSiYuanLink）、
+      // 阅读历史回退、点「下一篇」三条路径都会走这里，一处维护不会漏。
+      nextEntry = Self.nextEntry(after: docId)
       // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇。
       // 此时闸门关着（阅读页在屏），这次写入不会发布——也不会把导航栈弹掉。
       ReadingProgress.shared.markOpened(docId: docId)

@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 
 /// 在 iOS 15 上隐藏底部 tab bar。
-///
 /// iOS 16 才有 `.toolbar(.hidden, for: .tabBar)`，iOS 15 没有等价声明式 API。
 /// SwiftUI 的 `TabView` 也不提供「某个 push 目标隐藏 tab」的写法，所以只能下沉到 UIKit。
 ///
@@ -60,13 +59,18 @@ enum TabBarController {
   }
 
   private static func apply(hidden: Bool) {
-    // 推迟到下一帧，避开当前这一帧的转场起始；并按当前视图的实际状态判断是否已一致，
-    // 避免打断进行中的转场动画（也不缓存状态，根视图重建后不会误判）。
+    // 推迟到下一帧，避开当前这一帧的转场起始。
+    //
+    // **不能把 `isUserInteractionEnabled` 当作「已经一致就不动」的判据。**
+    // 曾经写成 `guard tabBar.isUserInteractionEnabled != hidden else { return }`，
+    // 后果是：切 tab / `BarAppearance` 重建 / `TabView` 换实例之后，拿到的
+    // 是一个全新的、transform 为 identity 但交互也是 true 的 tab bar，
+    // 此时 `hidden == true` 与 `isUserInteractionEnabled == true` 一比就相等，
+    // 直接 return——tab bar 再也不会被藏起来（「阅读页底部还顶着 tab」就是这个）。
+    // 改为幂等写入：每次都照着目标状态写一遍，不依赖上一次的残留。
     DispatchQueue.main.async {
       guard let tabBar = findTabBar() else { return }
       UIView.performWithoutAnimation {
-        // `isUserInteractionEnabled` 与 hidden 一一对应：隐藏时不可点，显示时可点
-        guard tabBar.isUserInteractionEnabled != hidden else { return }
         let height = tabBar.bounds.height > 0 ? tabBar.bounds.height : tabBar.frame.height
         // 布局完成前高度可能是 0：给一个兜底值（标准 tab bar 高度 49pt）
         let offset = height > 0 ? height : 49
@@ -78,10 +82,40 @@ enum TabBarController {
     }
   }
 
+  /// 当前 window 的底部安全区 = **家指示条高度**（iPhone 竖屏 34 / 横屏 21 / 无指示条机型 0）。
+  ///
+  /// 注意它与「本页 `safeAreaInsets.bottom`」的区别：后者包含 tab bar（竖屏 83pt），
+  /// 因为 tab bar 是 `UITabBarController` 给子控制器加的 inset。而 **window 的安全区是屏幕级的**，
+  /// 与 tab bar 无关——所以这个值正是「隐藏了 tab 之后，页面底部还该让出多少」。
+  ///
+  /// 不用 `GeometryReader` 的 `safeAreaInsets`：阅读页的容器是 `ignoresSafeArea(.bottom)` 的，
+  /// 那里的 insets 会被归零，拿不到真实值。
+  static var windowBottomInset: CGFloat {
+    window?.safeAreaInsets.bottom ?? 0
+  }
+
+  /// 当前 key window（多 scene 下不用已废弃的 `keyWindow`）。
+  private static var window: UIWindow? {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+
+    for scene in scenes {
+      for candidate in scene.windows where candidate.isKeyWindow {
+        return candidate
+      }
+    }
+    // 兜底：没有 key window 时取第一个
+    for scene in scenes {
+      if let first = scene.windows.first { return first }
+    }
+    return nil
+  }
+
   /// 从活跃 window 的根控制器往下找 `UITabBarController`。
   ///
   /// `UIApplication.shared.keyWindow` 从 iOS 13 起废弃且在多 scene 下不可靠，
-  /// 所以遍历 `connectedScenes` 找 `.foregroundActive` 的那个 window。
+  /// 所以遍历 `connectedScenes` 找前台的那个 window。
   private static func findTabBar() -> UITabBar? {
     let scenes = UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
@@ -117,8 +151,14 @@ enum TabBarController {
 extension View {
   /// 本页可见期间隐藏底部 tab bar。
   ///
-  /// 用 `.onAppear` / `.onDisappear` 而不是 representable 探针：这两个回调
-  /// 由 SwiftUI 在转场前后成对调用，深度计数才能正确归零。
+  /// **为什么不用 iOS 16 的 `.toolbar(.hidden, for: .tabBar)`：**
+  /// 它会让 tab bar 真正从布局里退场，bottom safe area 随之变化，
+  /// `TabView` 必须重排整棵子树。iOS 15 的 `NavigationView` 在 push 转场中
+  /// 遇到这次重排，会把刚推入的页面当成“栈变了”而自动弹回
+  /// （这就是提交 `2885730` 正在修的那个 bug）。本项目用的是 `NavigationView + .stack`，
+  /// 不是 `NavigationStack`，那个修饰符在这种宿主上本来也不保证生效。
+  /// 所以统一走 UIKit 的 `transform` 方案：它不参与布局求解，
+  /// safe area 不变，也就不会再触发一次弹回。
   func hidesTabBar() -> some View {
     modifier(HidesTabBarModifier())
   }

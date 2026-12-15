@@ -179,30 +179,26 @@ struct BookDetailView: View {
   @ViewBuilder
   private var chapterPreview: some View {
     if let node, !node.children.isEmpty {
-      let preview = Array(node.children.prefix(4))
+      // 全部章节目录，不再只取前 4 条。
+      // 原先取 4 条是为了扉页不过长，代价是「这本到底有多少章、到底有哪些」
+      // 必须再点一次「目录」才知道——多一次跳转换来的只是省下一点滚动，
+      // 而在只需要“看一眼目录”的场景里那一次跳转就是全部成本。
+      let all = node.children
       VStack(alignment: .leading, spacing: 0) {
         HStack {
           Text("目录")
             .font(Typo.cardTitle)
             .foregroundColor(Palette.textPrimary)
           Spacer()
-          Button {
-            route = .chapters
-          } label: {
-            HStack(spacing: 2) {
-              Text("全部 \(node.childCount) 章")
-                .font(Typo.caption)
-              Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-            }
+          Text("\(node.childCount) 章")
+            .font(Typo.caption)
             .foregroundColor(Palette.textTertiary)
-          }
-          .buttonStyle(.plain)
         }
         .padding(.horizontal, Metric.sideMargin)
         .padding(.bottom, 12)
 
         VStack(spacing: 0) {
-          ForEach(Array(preview.enumerated()), id: \.element.id) { index, child in
+          ForEach(Array(all.enumerated()), id: \.element.id) { index, child in
             // 预览里的容器文档也直接跳目录，不进空白正文页
             Button {
               if child.isContainer {
@@ -215,7 +211,7 @@ struct BookDetailView: View {
             }
             .buttonStyle(.plain)
 
-            if index < preview.count - 1 {
+            if index < all.count - 1 {
               Rectangle()
                 .fill(Palette.hairline)
                 .frame(height: Metric.hairlineWidth)

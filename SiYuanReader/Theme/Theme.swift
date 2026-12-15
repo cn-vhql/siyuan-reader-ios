@@ -30,6 +30,12 @@ enum Palette {
   /// 覆盖在封面上（渐变或图片）的文字，两套模式都用白/浅色
   static let textOnCover = Color.white
 
+  /// 阅读页正文纸。与 `webassets/app.css` 的 `--bg` 完全同值。
+  ///
+  /// 单独开一个 token 而不是复用 `surface`：`surface` 是卡片的白（暗色下比 canvas 亮），
+  /// 而纸是「一整页」，暗色下必须等于 canvas。用错会把阅读页暗色底色提亮一层。
+  static let paper = dynamic(light: 0xFFFFFF, dark: 0x1B1C1E)
+
   static let accent = dynamic(light: 0x3E8EF7, dark: 0x4C93F8)
   static let tabBar = dynamic(light: 0xFAFAFA, dark: 0x17181A)
 

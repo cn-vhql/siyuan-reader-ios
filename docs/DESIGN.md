@@ -694,6 +694,69 @@ SiYuanReader/
 
 ---
 
+### 12.8 阅读路径的四项收口（2026-12-15 补）
+
+1. **目录页、正文页不再显示底部 tab。**
+
+   表面看是「`hidesTabBar` 没生效」，实际是 `TabBarHidden.swift` 里的**幂等性 bug**：
+   判据写成了 `guard tabBar.isUserInteractionEnabled != hidden else { return }`。
+   `isUserInteractionEnabled` 在**新建的 tab bar 实例**上初值就是 `true`，此时若 `hidden == true`，
+   两值「不等」的假设不成立（`true != true` 为假）→ 直接 return，`transform` 从没被写过。
+   切 tab、`TabView` 换实例、`BarAppearance` 重建之后都会拿到这样的新实例，
+   于是「阅读页底部还顶着 tab」时有时无。**改为每帧照着目标状态幂等写入**，不再用残留值做判据。
+
+   另外：**没有**改成 iOS 16 的 `.toolbar(.hidden, for: .tabBar)`。它让 tab bar 真正退出布局、
+   bottom safe area 变化、`TabView` 重排子树——而 iOS 15 `NavigationView` 在 push 转场中
+   遇到这次重排会弹回（正是 §12.7 的 bug）。本项目是 `NavigationView + .stack`，不是 `NavigationStack`。
+
+2. **扉页目录显示全部章节**（原 `prefix(4)`）。原先只给 4 条 + 「全部 N 章」跳转，
+   代价是「这本书有哪些章」必须再跳一层才知道；而省下的只是一点滚动。
+
+3. **正文页底部「下一篇」条，支持点击与顶部下拉。**
+
+   | 机制 | 位置 | 说明 |
+   |---|---|---|
+   | `ShelfStore.siblings(of:)` | `Model/ShelfModels.swift` | 从根逐层下探，返回含该文档的那一层节点数组 |
+   | `nextEntry(after:)` | `Views/ReaderView.swift` | 同目录下**下一个非容器**节点；只读一次快照，不 `@ObservedObject` store |
+   | `overlay(alignment: .bottom)` + `homeInset` | 同上 | 条浮在正文上，底部留白由 JS 让出（见下一行） |
+   | `bottomInset` → `--bottom-inset` | `ReaderWebView.swift` ↔ `webassets/app.css` / `reader.js` | 原生算好 pt 值下发成 CSS 变量，`body { padding-bottom: calc(40px + var(--bottom-inset)) }` |
+   | `onPullNext` / `touchmove` 阈值 84pt | `reader.js` | 手势必须做在 JS 里，`WKWebView` 的 scrollView 会吃掉 SwiftUI 手势 |
+
+   **为什么留白走「原生算 → JS 设」而不是 `safeAreaInset`，也不是 `env(safe-area-inset-bottom)`：**
+   `safeAreaInset` 会被 SwiftUI 用来收窄 `WKWebView` 的高度，而正文的滚动位置与「顶部下拉」判定都在 JS 里，
+   高度一变就要重算，反而更容易错位；`env(safe-area-inset-bottom)` 在铺满屏的 webView 里实测拿到 **0**（
+   webView 自己不看安全区）。所以这里只让 Swift 算一个数字，`body` 的 `padding-bottom` 承担「让位」，
+   webView 本身仍然 `ignoresSafeArea(.bottom)` 铺到屏幕底——这样平色纸一直铺到家指示条下面，暗色下不会露黑边。
+
+   **`homeInset` 的算法：** 直接读 **window 的屏幕级安全区**（`TabBarController.windowBottomInset`）。
+   它等于家指示条高度（竖屏 34 / 横屏 21 / iPhone SE 0），**不含** tab bar 那一段——
+   而本页的 `safeAreaInsets.bottom` 是 83pt（tab bar 49 + 家指示条 34，`UITabBarController`
+   给子控制器加的）；若走「83 减去 tab bar 实测高度」那条路，还得额外处理 iPadOS 18 的顶部 tab bar。
+   不用减、不需要知道 tab bar 多高、转屏自动对。
+   也不写死 34：横屏 21、无指示条机型 0，硬编码在转屏后立刻错位。
+
+   `GeometryReader` 本身只用来让 `geo.size` 随转屏刷新（安全区是每次 body 重算时重读的）。
+
+   **只给「同目录」下一篇**，不跨目录：读完一本书最后一章跳到另一本书第一章会让「下一篇」变成不可预测的传送门。
+   没有下一篇时整条不渲染、`contentInset` 也就只剩 `homeInset`。
+
+   **`contentInset` 每次都发绝对值、不做增量累加**：条出现/消失、转屏、iPad 分屏恢复只会让这个数变成另一个绝对值，
+   累加式更新在这些场景里会越积越多。页面 `ready` 之前到达的值会被暂存，`ready` 后补发一次。
+
+4. **散篇不再是一张入口卡，而是直接铺进书架封面网格。**
+   删除 `LooseDocsCard`、`LooseDocsView`、`ShelfRoute.looseDocs`、`ShelfStore.looseDocs(notebookId:)`、
+   `ShelfSection.looseCount/totalCount`。区头按实际成分写「N 本 · M 篇散篇」。
+   理由：散篇和书是同级内容，通栏卡把它们降格成「入口」，点进去还要在纯文字列表里再找一次。
+   区分靠封面本身：`PaperCover`（白纸 + 稿纸线 + 装订线）vs `VolumeCover`（渐变 + 书脊）。
+
+5. **底部 tab 不再被滚动内容压住。**
+   iOS 16+ 的 tab bar 默认半透明（iOS 26 是玻璃），内容会从底下穿过去。
+   `MainView` 加 `OpaqueTabBarBackground`：`.toolbarBackground(Palette.tabBar, for: .tabBar)` +
+   `.toolbarBackground(.visible, for: .tabBar)`。两行都要——`.visible` 让背景带存在（否则滚动边缘会隐去），
+   上色那行把玻璃换成实色。iOS 15 走 `BarAppearance.apply()` 的旧路径，不需要这个。
+
+---
+
 ## 13. 已删除的写能力（存档，供将来参考）
 
 2026-12-15 删除了三个文件共 601 行：

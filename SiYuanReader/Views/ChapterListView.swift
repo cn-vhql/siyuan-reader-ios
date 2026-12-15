@@ -12,8 +12,6 @@ import SwiftUI
 ///
 /// 本页实际只需要一份 `root` 树快照（`flattened` 只读它），
 /// 所以要了 `store` 也用不上：删掉它，等于拆掉一条不需要的重绘通道。
-/// 散篇列表 `LooseDocsView` 必须观察 `store`（它按 `notebookId` 现取数据），
-/// 但它不在深栈上（书架 → 散篇 → 正文，3 层，且它自己就是被推的那层）。
 ///
 /// 缩进策略：**只对前 2 层缩进，第 3 层起不再缩进**。
 /// 你的库最深 5 层，若按每层 16pt 缩进，375pt 屏宽会被吃掉 80pt，
@@ -224,72 +222,5 @@ struct ChapterListView: View {
     // 根节点的子级从 depth 0 开始（根自己不出现在目录里）
     walk(root.children, depth: 0)
     return out
-  }
-}
-
-// MARK: - 散篇列表
-
-/// 没有子文档的顶层文档。「实践」笔记本的顶层几乎全是这种。
-///
-/// 按 `notebookId` 取数而不是持有一个 `ShelfSection` 快照：
-/// 书架重算后 section 会被换成新实例，旧快照里的 `looseCount`/docs 就不一致了。
-@MainActor
-struct LooseDocsView: View {
-  let notebookId: String
-  let notebookName: String
-  @ObservedObject var store: ShelfStore
-
-  @State private var route: ReaderEntry?
-
-  private var docs: [ShelfNode] {
-    store.looseDocs(notebookId: notebookId)
-  }
-
-  var body: some View {
-    ZStack {
-      Palette.canvas.ignoresSafeArea()
-      List(docs, id: \.id) { node in
-        Button {
-          route = ReaderEntry(docId: node.id, title: node.title)
-        } label: {
-          HStack(spacing: 10) {
-            if let emoji = node.emoji {
-              Text(emoji).font(.system(size: 17))
-            } else {
-              // 无 emoji 时给个文稿图标占位，否则这行比相邻行左移 7pt，
-              // 整列标题会参差不齐。
-              Image(systemName: "doc.text")
-                .font(.system(size: 14))
-                .foregroundColor(Palette.textTertiary)
-                .frame(width: 19)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-              Text(node.title)
-                .font(Typo.body)
-                .foregroundColor(Palette.textPrimary)
-                .lineLimit(2)
-              if let updated = node.updated, updated.count >= 8 {
-                Text(DocDateFormat.short(updated))
-                  .font(.system(size: 11))
-                  .foregroundColor(Palette.textTertiary)
-              }
-            }
-            Spacer(minLength: 0)
-          }
-          .contentShape(Rectangle())
-          .padding(.vertical, 4)
-        }
-        .buttonStyle(.plain)
-      }
-      .listStyle(.plain)
-      .background(Palette.canvas)
-    }
-    .pushDestination($route) { entry in
-      ReaderView(entry: entry)
-    }
-    .navigationTitle("\(notebookName) · 散篇")
-    .navigationBarTitleDisplayMode(.inline)
-    .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
-    .hidesTabBar()
   }
 }

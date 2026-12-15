@@ -16,6 +16,31 @@ struct MainView: View {
         .tabItem { Label("我", systemImage: "person.crop.circle") }
     }
     .tint(Palette.accent)
+    // iOS 16+ 的 tab bar 默认是**半透明**的（iOS 26 起还是玻璃材质），
+    // 内容会从它底下穿过去——滚动的最后一行正好压在 tab 上，看起来就像
+    // 「tab 被内容遮住了」。`BarAppearance` 里的 UIKit 外观代理对这种新渲染
+    // 不再完全生效（尤其 iOS 26），所以必须在这里再声明一次：
+    // 背景**显式为不透明色**，日志/正文都不允许浸到 tab 上。
+    //
+    // 两行缺一不可：`.visible` 让背景带存在（否则滚动边缘时它会被隐去），
+    // `.toolbarBackground(color,…)` 把颜色从玻璃换成画布同系的实色。
+    .modifier(OpaqueTabBarBackground())
+  }
+}
+
+/// 把 tab bar 背景钉成不透明实色（仅 iOS 16+ 有这些 API）。
+///
+/// iOS 15 不需要：那里 `BarAppearance.apply()` 设的 `UITabBarAppearance`
+/// 就是唯一渲染路径，内容本来就穿不过去。
+private struct OpaqueTabBarBackground: ViewModifier {
+  func body(content: Content) -> some View {
+    if #available(iOS 16.0, *) {
+      content
+        .toolbarBackground(Palette.tabBar, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
+    } else {
+      content
+    }
   }
 }
 

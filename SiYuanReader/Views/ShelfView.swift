@@ -9,7 +9,12 @@ import SwiftUI
 @MainActor
 struct ShelfView: View {
   @EnvironmentObject private var state: AppState
-  @StateObject private var store = ShelfStore()
+  /// 与 `ShelfStore.shared` 是同一个实例：阅读页要靠它算「同目录下一篇」。
+  ///
+  /// 用 `@ObservedObject` 而非 `@StateObject`：这是**全局单例**，书架不拥有它。
+  /// （两个属性包装器在这里功能上等价，但 `@StateObject` 会给人“这里创建了一份”的错觉，
+  /// 而这个错觉正是把树做成两份的起点。）
+  @ObservedObject private var store = ShelfStore.shared
   @StateObject private var progress = ReadingProgress.shared
   @State private var selectedNotebookId: String?
   /// 统一的 push 目标。
@@ -23,7 +28,6 @@ struct ShelfView: View {
   /// 一次 push 能去的地方。
   enum ShelfRoute: Hashable {
     case book(Book)
-    case looseDocs(notebookId: String, notebookName: String)
     case search
   }
 
@@ -74,8 +78,6 @@ struct ShelfView: View {
           } else {
             ReaderView(entry: ReaderEntry(docId: book.id, title: book.title))
           }
-        case let .looseDocs(notebookId, notebookName):
-          LooseDocsView(notebookId: notebookId, notebookName: notebookName, store: store)
         }
       }
       .navigationBarHidden(true)
@@ -282,12 +284,18 @@ struct ShelfView: View {
       .padding(.vertical, 60)
     } else {
       ForEach(visibleSections) { section in
-        if !section.books.isEmpty {
-          SectionHeader(title: section.notebook.name, caption: "\(section.books.count) 本")
+        if !section.books.isEmpty || !section.looseDocs.isEmpty {
+          SectionHeader(title: section.notebook.name, caption: sectionCaption(section))
             .padding(.horizontal, Metric.sideMargin)
             .padding(.top, 32)
             .padding(.bottom, 14)
 
+          // 散篇不再单独一张「散篇 N 篇」入口卡，而是和书一样铺进同一张封面网格。
+          //
+          // 理由：散篇和书是同级内容，之前做成通栏卡等于把它们降格成「入口」；
+          // 而且用户点进去还得在纯文字列表里再找一次。直接铺成格子，
+          // 一篇文稿和一本薄书在书架上是同一层级的对象，一屏就能选中。
+          // 区分仍然清楚：`PaperCover`（白纸 + 稿纸横线 + 装订线）vs `VolumeCover`（渐变 + 书脊）。
           LazyVGrid(columns: columns, alignment: .leading, spacing: Metric.gridRowSpacing) {
             ForEach(section.books) { book in
               Button {
@@ -297,22 +305,33 @@ struct ShelfView: View {
               }
               .buttonStyle(.plain)
             }
+            ForEach(section.looseDocs) { doc in
+              Button {
+                route = .book(doc)
+              } label: {
+                BookCell(book: doc)
+              }
+              .buttonStyle(.plain)
+            }
           }
           .padding(.horizontal, Metric.gridMargin)
-
-          if section.looseCount > 0 {
-            Button {
-              route = .looseDocs(notebookId: section.id, notebookName: section.notebook.name)
-            } label: {
-              LooseDocsCard(count: section.looseCount)
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Metric.sideMargin)
-            .padding(.top, 20)
-          }
         }
       }
     }
+  }
+
+  /// 区头右侧的计数。
+  ///
+  /// 有散篇时必须把两者分开写：「N 本」里把文稿也算进去会让计数对不上
+  /// 用户数得出来的封面数（封面本来就长得不一样）。
+  private func sectionCaption(_ section: ShelfSection) -> String {
+    if section.looseDocs.isEmpty {
+      return "\(section.books.count) 本"
+    }
+    if section.books.isEmpty {
+      return "\(section.looseDocs.count) 篇"
+    }
+    return "\(section.books.count) 本 · \(section.looseDocs.count) 篇散篇"
   }
 
   // MARK: - 数据

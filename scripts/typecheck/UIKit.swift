@@ -10,6 +10,15 @@
 
 public typealias UIColor = NSColor
 
+/// UIKit/CoreGraphics 里叫 `UIEdgeInsets`（UIKit 自己的定义），本项目只读 `.bottom`。
+public struct UIEdgeInsets {
+  public var top: CGFloat = 0
+  public var left: CGFloat = 0
+  public var bottom: CGFloat = 0
+  public var right: CGFloat = 0
+  public init() {}
+}
+
 public struct UITraitCollection {
   public enum UserInterfaceStyle { case unspecified, light, dark }
   public var userInterfaceStyle: UserInterfaceStyle { .light }
@@ -41,6 +50,8 @@ open class UIView: NSObject {
   public var bounds: CGRect = .zero
   public var frame: CGRect = .zero
   public var superview: UIView?
+  /// 真实签名：`UIEdgeInsets`（CoreGraphics 里没有，这里声明一个同形同名的）
+  public var safeAreaInsets: UIEdgeInsets { UIEdgeInsets() }
 }
 
 open class UITabBar: UIView {
@@ -71,7 +82,7 @@ open class UIWindowScene: UIScene {
   public var windows: [UIWindow] { [] }
 }
 
-open class UIWindow: NSObject {
+open class UIWindow: UIView {
   public var isKeyWindow: Bool { false }
   public var rootViewController: UIViewController?
 }

@@ -439,6 +439,42 @@
     }
   }, true);
 
+  // ---------------------------------------------------------------- 下拉手势
+
+  // 在文档**顶部**继续下拉（overscroll）时通知原生「下一篇」。
+  //
+  // 为什么做在 JS 里而不是 SwiftUI 的 `DragGesture`：
+  // 正文在 `WKWebView` 里，触摸事件先被它的 scrollView 吃掉，
+  // SwiftUI 挂在 representable 上的手势拿不到稳定的事件序列（时灵时不灵）。
+  // JS 里只监听一件很具体的事：已经滚到 0 还在往下拖——这与
+  // 「下拉刷新」是同一个手势习惯，不会和正常翻页混淆。
+  //
+  // 阈值 84pt 刻意偏大：在顶部误拖一点就开始跳文档比少一个入口更打扰。
+  var pullStartY = null;
+  var pullFired = false;
+
+  document.addEventListener('touchstart', function (event) {
+    if (event.touches.length !== 1) { pullStartY = null; return; }
+    if ((window.scrollY || document.documentElement.scrollTop || 0) > 0) {
+      pullStartY = null;
+      return;
+    }
+    pullStartY = event.touches[0].clientY;
+    pullFired = false;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function (event) {
+    if (pullStartY === null || pullFired) { return; }
+    var delta = event.touches[0].clientY - pullStartY;
+    if (delta > 84) {
+      pullFired = true;
+      pullStartY = null;
+      postNative({ type: 'nextDoc' });
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchend', function () { pullStartY = null; }, { passive: true });
+
   // ---------------------------------------------------------------- 渲染入口
 
   function renderError(message) {
@@ -480,9 +516,17 @@
     document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
   }
 
+  // 底部留白由原生算（见 ReaderWebView.applyBottomInset）。
+  // 走 CSS 变量而不是直接改 body.style.paddingBottom：
+  // app.css 里的那条 padding 还包含左右和顶部的值，直接覆盖会把它们一起冲掉。
+  function setBottomInset(px) {
+    document.documentElement.style.setProperty('--bottom-inset', px + 'px');
+  }
+
   window.ReaderApp = {
     render: render,
     setTheme: setTheme,
+    setBottomInset: setBottomInset,
     error: renderError
   };
 

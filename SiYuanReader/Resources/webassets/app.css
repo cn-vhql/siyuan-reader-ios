@@ -12,6 +12,9 @@
   --inl-bg: #f0f1f3;
   --mark: #fff3b0;
   --font-size: 16px;
+  /* 底部留白。由原生侧按「家指示条 + 下一篇条」算出后下发（reader.js setBottomInset）。
+     默认值给一个保守值：即使原生还没下发，最后一行也不会紧贴屏幕底边。 */
+  --bottom-inset: 34px;
   color-scheme: light dark;
 }
 
@@ -44,7 +47,7 @@ html, body {
 
 body {
   font: var(--font-size)/1.75 -apple-system, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
-  padding: 18px 20px calc(40px + env(safe-area-inset-bottom));
+  padding: 18px 20px calc(40px + var(--bottom-inset));
   overflow-wrap: break-word;
 }
 

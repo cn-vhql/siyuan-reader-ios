@@ -206,10 +206,6 @@ struct ShelfSection: Identifiable {
   let looseDocs: [Book]
 
   var id: String { notebook.id }
-  var looseCount: Int { looseDocs.count }
-
-  /// 这个区里一共有多少张卡（书 + 单篇）
-  var totalCount: Int { books.count + looseDocs.count }
 }
 
 /// 「为你推荐」的一批。
@@ -234,6 +230,16 @@ struct ShelfRecommendation: Identifiable {
 
 @MainActor
 final class ShelfStore: ObservableObject {
+  /// 全局唯一实例。
+  ///
+  /// 阅读页需要拿「同目录下的下一篇」，而那个关系只存在于书架树里。
+  /// 把树再做一份给阅读页既浪费又容易不同步，所以改成共享一份。
+  ///
+  /// **但阅读页不 `@ObservedObject` 它**（见 `ReaderView.nextEntry(after:)`）：
+  /// 阅读页位于深栈顶端，一重绘就可能被 iOS 15 弹掉；它只需要一次快照，
+  /// 不需要跟着 `sections` 的发布重算。
+  static let shared = ShelfStore()
+
   @Published private(set) var sections: [ShelfSection] = []
   @Published private(set) var isLoading = false
   @Published private(set) var errorText: String?
@@ -322,11 +328,6 @@ final class ShelfStore: ObservableObject {
     return nil
   }
 
-  /// 无子文档的顶层文档（「散篇」入口用）
-  func looseDocs(notebookId: String) -> [ShelfNode] {
-    tree(for: notebookId).filter { $0.childCount == 0 }
-  }
-
   /// 文档所属的书（顶层祖先）。散篇返回它自己。
   func bookId(forDocId docId: String) -> String? {
     guard let node = node(for: docId) else { return nil }
@@ -336,6 +337,27 @@ final class ShelfStore: ObservableObject {
       }
       return nil
     }
+  }
+
+  /// 同一父节点下的兄弟列表（含自己），按树的自然顺序。
+  ///
+  /// 阅读页的「下一篇」靠它算：只看**同目录**，不跨目录拉平——
+  /// 跨目录会让「读完第二章」直接跳到下一本书的第三章。
+  /// 找不到时返回空数组（搜索进入的文档不在书架树里）。
+  func siblings(of docId: String) -> [ShelfNode] {
+    for (_, roots) in trees {
+      if let hit = Self.siblingList(containing: docId, in: roots) { return hit }
+    }
+    return []
+  }
+
+  /// 含 `id` 的那一层节点数组。从根开始逐层下探。
+  private static func siblingList(containing id: String, in nodes: [ShelfNode]) -> [ShelfNode]? {
+    if nodes.contains(where: { $0.id == id }) { return nodes }
+    for node in nodes {
+      if let hit = siblingList(containing: id, in: node.children) { return hit }
+    }
+    return nil
   }
 
   private static func find(_ id: String, in nodes: [ShelfNode]) -> ShelfNode? {
