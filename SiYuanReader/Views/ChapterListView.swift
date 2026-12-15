@@ -41,6 +41,20 @@ struct ChapterListView: View {
     .onAppear(perform: expandFirstLevel)
   }
 
+  /// 顶层用 semibold 做层次，子层用 regular，字号同为 15。
+  ///
+  /// 从行内三元表达式里提出来，有两个原因：
+  /// 1. 嵌套三元 + `Font.system` 的重载解析会让 Swift 类型检查器超时
+  ///    （CI 实测过一次，见 `ShelfModels.buildTree` 的注释）。
+  /// 2. 原写法本来就是错的：`depth == 0 ? Typo.body : Font.system(size: 15, weight: depth == 0 ? .semibold : .regular)`
+  ///    里内层三元只在外层假分支求值，所以永远命中 `.regular`，顶层标题从未加粗过。
+  private static func titleFont(depth: Int) -> Font {
+    if depth == 0 {
+      return Font.system(size: 15, weight: .semibold)
+    }
+    return Font.system(size: 15, weight: .regular)
+  }
+
   // MARK: - 行
 
   @ViewBuilder
@@ -73,8 +87,8 @@ struct ChapterListView: View {
         HStack(spacing: 8) {
           VStack(alignment: .leading, spacing: 2) {
             Text(node.title)
-              .font(item.depth == 0 ? Typo.body : Font.system(size: 15, weight: item.depth == 0 ? .semibold : .regular))
-              .foregroundColor(item.depth >= 3 ? Palette.textSecondary : Palette.textPrimary)
+              .font(Self.titleFont(depth: depth))
+              .foregroundColor(depth >= 3 ? Palette.textSecondary : Palette.textPrimary)
               .lineLimit(2)
               .multilineTextAlignment(.leading)
             if node.hasChildren {

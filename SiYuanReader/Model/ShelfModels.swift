@@ -249,9 +249,16 @@ final class ShelfStore: ObservableObject {
   /// `select count(*) from blocks where type='d' and parent_id != ''` = 0），
   /// 文档的父子关系只存在于文件系统路径里。
   static func buildTree(rows: [ShelfRow], notebookId: String) -> [ShelfNode] {
-    // 按路径深度升序，保证父节点先建好
+    // 按路径深度升序，保证父节点先建好。
+    // 同样不用三元表达式：`depth` / `key` 都是链式计算属性，
+    // 把它们写进一个三元里会让类型检查器多推几轮（CI 上曾因此超时）。
     let sorted = rows.sorted { lhs, rhs in
-      lhs.depth == rhs.depth ? lhs.key < rhs.key : lhs.depth < rhs.depth
+      let leftDepth = lhs.depth
+      let rightDepth = rhs.depth
+      if leftDepth == rightDepth {
+        return lhs.key < rhs.key
+      }
+      return leftDepth < rightDepth
     }
 
     // 一次遍历同时算「直接子数」与「全部后代数」：
@@ -300,16 +307,42 @@ final class ShelfStore: ObservableObject {
       }
     }
 
-    // 思源用 `sort` 字段排序，全为 0 时才回退到路径序
-    func resort(_ list: [ShelfNode]) {
-      list.sort { lhs, rhs in
-        lhs.sort == rhs.sort ? lhs.key < rhs.key : lhs.sort < rhs.sort
-      }
-      for node in list { resort(node.children) }
-    }
-    resort(roots)
+    // 思源用 `sort` 字段排序，全为 0 时才回退到路径序。
+    //
+    // 两个坑（CI 上真实踩过，报错都指在这一带）：
+    // 1. `Array.sort(by:)` 是 mutating 方法，不能作用于 `let` 参数，
+    //    所以用非 mutating 的 `sorted(by:)` 返回新数组（`ShelfNode` 是 class，
+    //    子节点的 `children` 仍按引用原地更新，递归一层即可）。
+    // 2. 比较器不能写成内联三元：`sort` 既是 `ShelfNode` 的属性名、
+    //    又是 `Array.sort(by:)` 的方法名，闭包里再出现两个 Bool 的 `<` 比较，
+    //    Swift 类型检查器会穷举重载直到超时
+    //    （CI 原文："the compiler is unable to type-check this expression in reasonable time"）。
+    roots = Self.sortedTree(roots)
 
     _ = notebookId
     return roots
+  }
+
+  /// 递归排序：用 `order` 比较器逐层 `sorted(by:)`。
+  ///
+  /// 取一个新名字而不叫 `sort`，避免与 `ShelfNode.sort` 属性互相遮蔽。
+  private static func sortedTree(_ list: [ShelfNode]) -> [ShelfNode] {
+    let ordered = list.sorted(by: Self.order)
+    for node in ordered {
+      node.children = sortedTree(node.children)
+    }
+    return ordered
+  }
+
+  /// 节点的稳定排序比较器：`sort` 升序，相同时按路径键。
+  ///
+  /// 单独提成 static 方法而不是内联闭包：见 `buildTree` 末尾的注释（类型检查器会超时）。
+  private static func order(_ lhs: ShelfNode, _ rhs: ShelfNode) -> Bool {
+    let leftRank = lhs.sort
+    let rightRank = rhs.sort
+    if leftRank == rightRank {
+      return lhs.key < rhs.key
+    }
+    return leftRank < rightRank
   }
 }

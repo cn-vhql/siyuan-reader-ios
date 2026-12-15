@@ -1,0 +1,52 @@
+// UIKit 最小桩模块 —— 只用于在「只有 Command Line Tools、没有 Xcode」的 macOS 上
+// 对工程做 `swiftc -typecheck`（见 scripts/typecheck.sh）。
+//
+// 这里只声明本项目实际用到的符号，签名与真 UIKit 一致，所以类型检查结论有效。
+// **不要**在这里扩展出真正的运行时能力：它只参与类型检查，不参与打包。
+
+@_exported import Foundation
+@_exported import AppKit
+
+public typealias UIColor = NSColor
+
+public struct UITraitCollection {
+  public enum UserInterfaceStyle { case unspecified, light, dark }
+  public var userInterfaceStyle: UserInterfaceStyle { .light }
+}
+
+public extension NSColor {
+  convenience init(rgb: UInt32) { self.init() }
+  convenience init(dynamicProvider: @escaping (UITraitCollection) -> NSColor) {
+    self.init()
+  }
+}
+
+open class UITabBarAppearance: NSObject {
+  public func configureWithOpaqueBackground() {}
+  public var backgroundColor: NSColor?
+  public var shadowColor: NSColor?
+}
+
+open class UINavigationBarAppearance: UITabBarAppearance {}
+
+open class UITabBar: NSObject {
+  public static func appearance() -> UITabBar { UITabBar() }
+  public var standardAppearance: UITabBarAppearance?
+  public var scrollEdgeAppearance: UITabBarAppearance?
+}
+
+open class UINavigationBar: NSObject {
+  public static func appearance() -> UINavigationBar { UINavigationBar() }
+  public var standardAppearance: UINavigationBarAppearance?
+  public var scrollEdgeAppearance: UINavigationBarAppearance?
+}
+
+open class UIApplication: NSObject {
+  public static let shared = UIApplication()
+  public func open(_ url: URL) {}
+}
+
+open class UIPasteboard: NSObject {
+  public static let general = UIPasteboard()
+  public var string: String?
+}
