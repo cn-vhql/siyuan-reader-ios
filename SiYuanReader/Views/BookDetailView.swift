@@ -78,7 +78,7 @@ struct BookDetailView: View {
       case let .reader(docId, title):
         ReaderView(entry: ReaderEntry(docId: docId, title: title))
       case .chapters:
-        ChapterListView(root: node, notebookName: book.notebookName, store: store)
+        ChapterListView(root: node, notebookName: book.notebookName)
       }
     }
     .navigationTitle(book.notebookName)
@@ -86,9 +86,8 @@ struct BookDetailView: View {
     .navigationBarHidden(false)  // 宿主书架隐藏了导航栏，push 目标要显式声明
     // 扉页就是一个阅读上下文。tab 栏在这一层没有用处，只会占掉底部的书名空间。
     .hidesTabBar()
-    // 登记为 `ReadingProgress` 观察者。这是修「目录 → 正文闪退上一页」的关键一环：
-    // 本页被目录盖住时关掉发布闸门，否则阅读进度一发布，iOS 15 会把
-    // 书架→扉页→目录→正文 整条栈弹回到这一层（栈深 ≥3 时的系统行为）。
+    // 登记为 `ReadingProgress` 观察者。本页被目录盖住时关掉发布闸门，
+    // 否则阅读进度一发布，iOS 15 就会把上层页面弹掉。
     .tracksReadingProgress()
   }
 

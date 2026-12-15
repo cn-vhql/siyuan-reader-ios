@@ -2,6 +2,19 @@ import SwiftUI
 
 /// 章节目录。本地树，展开/收起零请求、瞬时响应。
 ///
+/// ## 为什么不持 `ShelfStore`
+///
+/// 目录页位于全 App 最深的一条导航栈上：书架 → 扉页 → 目录 → 正文（4 层）。
+/// iOS 15 的 `NavigationView` 在栈深 ≥3 时，**任意一层因 `@Published` 重绘，
+/// 就会把上面几层一起弹掉**。`ShelfStore` 持有 4 个 `@Published`
+/// （`sections` / `isLoading` / `errorText` / `recommendation`），只要被观察，
+/// 后台刷新或推荐重算就会重绘本页 → 把状态、把刚推入的正文页弹掉。
+///
+/// 本页实际只需要一份 `root` 树快照（`flattened` 只读它），
+/// 所以要了 `store` 也用不上：删掉它，等于拆掉一条不需要的重绘通道。
+/// 散篇列表 `LooseDocsView` 必须观察 `store`（它按 `notebookId` 现取数据），
+/// 但它不在深栈上（书架 → 散篇 → 正文，3 层，且它自己就是被推的那层）。
+///
 /// 缩进策略：**只对前 2 层缩进，第 3 层起不再缩进**。
 /// 你的库最深 5 层，若按每层 16pt 缩进，375pt 屏宽会被吃掉 80pt，
 /// 标题只剩不到 100pt——手机上根本读不出区别。
@@ -10,7 +23,6 @@ import SwiftUI
 struct ChapterListView: View {
   let root: ShelfNode?
   let notebookName: String
-  @ObservedObject var store: ShelfStore
 
   @State private var expanded: Set<String> = []
   /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）

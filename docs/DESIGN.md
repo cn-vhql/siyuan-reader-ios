@@ -669,9 +669,9 @@ SiYuanReader/
 
 **症状**：书架点文稿正常、搜索进正文正常，唯独「书籍卡片 → 扉页 → 目录 → 点文档」进去后闪一下退回目录（早期版本是退回扉页）。
 
-**根因**：这是全 App 唯一一条 **3 层**路径。iOS 15 的 `NavigationView` 有一条退化行为——
+**根因**：这是全 App 唯一一条 **4 层**路径（书架 → 扉页 → 目录 → 正文）。iOS 15 的 `NavigationView` 有一条退化行为——
 **栈深 ≥3 时，栈里任意一层因 `@Published` 重绘一次，系统就把上面几层一起弹掉**。
-2 层路径不触发，所以另外两条入口一直好的，掩盖了问题。
+2 层路径（书架 → 文稿、搜索 → 正文）不触发，所以另外两条入口一直好的，掩盖了问题。
 `ReaderView.onAppear` 会写阅读进度（`markOpened`），观察它的 `BookDetailView` / `ShelfView` 随即重绘 → 栈被弹掉。
 苹果论坛同一现象：<https://developer.apple.com/forums/thread/665369>、<https://developer.apple.com/forums/thread/690069>（后者明确描述 3 层整栈弹回）。
 
@@ -682,6 +682,7 @@ SiYuanReader/
 | `visibleObservers` / `readingDepth` / `canPublish` | `ReadingProgress.swift` | 有人看且没阅读页压着才允许发布 |
 | `needsRefresh` 记账 + `flushIfPossible()` | 同上 | 闸门关着只记账，开闸后带上 0.4s 转场延迟补发一次 |
 | `.tracksReadingProgress()` | `Views/ReadingProgressVisibility.swift` | 观察者用 `@State isRegistered` 配对登记/注销，挡住 `onAppear`/`onDisappear` 不成对导致的计数漂移 |
+| 目录页去掉 `store` | `ChapterListView.swift` | 它本就不读 `store`，而 `ShelfStore` 有 4 个 `@Published`——挂着它等于在深栈上开一条无用的重绘通道 |
 
 三处观察者（`ShelfView` / `BookDetailView` / `MeView`）都换成 `.tracksReadingProgress()`；
 `ReaderView` 用 `readingAppeared()` / `readingDisappeared()` 声明「阅读中」。
