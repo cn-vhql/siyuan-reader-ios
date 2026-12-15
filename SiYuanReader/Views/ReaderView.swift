@@ -147,15 +147,18 @@ struct ReaderView: View {
   private static let nextBarHeight: CGFloat = 52
 
   private func readerContent(api: SiYuanAPI, payload: ReaderPayload) -> some View {
-    // `GeometryReader` 外层 `ignoresSafeArea(.bottom)`：
-    // 这样它的 frame 铺到屏幕底，「下一篇」条才能用 `padding(.bottom: homeInset)`
-    // 精确地落在**家指示条上方**；同时 `geo.size` 会随转屏变化触发重算。
+    // `GeometryReader` 只干一件事：**坐庄转屏**。
     //
-    // 但这个环境下 `geo.safeAreaInsets` 已被归零（外面忽略了），所以底部安全区
-    // 不从 geo 读，而是读 **window 的屏幕级安全区**（`TabBarController.windowBottomInset`）：
-    // 它不含 tab bar 那 49pt，正好就是「隐藏 tab 之后页面还该让出多少」。
-    GeometryReader { geo in
-      _ = geo.size  // 转屏时靠它触发重算（安全区已在下面重新读取）
+    // 底部要留多少（`homeInset`）读的是 **window 的屏幕级安全区**
+    // （`TabBarController.windowBottomInset` = 家指示条高度：竖屏 34 / 横屏 21 / SE 0），
+    // 它**不含** tab bar——tab 已被 `transform` 移出屏幕（见 §12.8）。
+    // 读 window 而不是 `geo.safeAreaInsets`：外层已经 `ignoresSafeArea(.bottom)`，
+    // 那里的 insets 会被归零，拿不到真实值。
+    //
+    // 那为什么还要 `GeometryReader`：SwiftUI 不会因为安全区变化就重算 body，
+    // 而窗口尺寸变了它一定会——这就是转屏后重新读一次 `windowBottomInset` 的时机。
+    // 内容不使用 geo 给的尺寸：`ZStack` 里的 `Color` 自己填满 proposed size。
+    GeometryReader { _ in
       let homeInset = TabBarController.windowBottomInset
       let contentInset = homeInset + (nextEntry == nil ? 0 : Self.nextBarHeight)
 
