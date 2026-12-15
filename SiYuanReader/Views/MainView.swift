@@ -1,46 +1,78 @@
 import SwiftUI
 
-/// 只有两个 tab：书架 / 我。
+/// 一级入口只有两个 tab：书架 / 我。
 ///
-/// 搜索不占 tab——首页顶部就有搜索框（参考图也是这个结构）。
+/// 搜索不占 tab——书架顶部就有搜索框（参考图也是这个结构）。
 /// 少一个 tab 的价值：tab bar 上每格从 130pt 变成 195pt，图标和文字都更从容，
 /// 而搜索这种「一天用一次」的功能不值得占掉常驻的六分之一屏宽。
+///
+/// ## 为什么底部栏是自绘的
+///
+/// 系统的 `TabView` 在这里有两个绕不过去的问题，而它们是**同一个根因**：
+/// tab bar 归 `UITabBarController` 所有，是所有 tab 内容的**兄弟**节点。
+///
+/// 1. 滚动时它会变成半透明（iOS 16+）/ 玻璃（iOS 26），内容从底下穿过去。
+///    `UITabBarAppearance` 与 `.toolbarBackground(…)` 各有各的不生效场景：
+///    前者对新建实例无效，后者在 `TabView` 上偶发被忽略。
+/// 2. push 之后它不会走。要么让栏真正退出布局（`hidesBottomBarWhenPushed` /
+///    `.toolbar(.hidden, for: .tabBar)`）——但那会改变 bottom safe area，
+///    iOS 15 的 `NavigationView` 在转场中遇到子树重排就会把刚推入的页面弹回；
+///    要么用 `transform` 把它移出屏幕——但系统一旦重建 tab bar 实例，
+///    写入的状态就丢了，「阅读页底部还顶着 tab」于是时有时无。
+///
+/// 结论：**不跟系统 tab bar 搏斗，自己画一条（`AppTabBar`）。**
+/// 颜色由我们填，所以永远不会半透明；它是本视图里的一层，
+/// 可见性只是一个标志位（`TabBarState`），所以 push 之后该走就走，
+/// 而且不改任何布局——不会触发那个弹回。
 @MainActor
 struct MainView: View {
+  /// 当前 tab。两个 tab 的内容都常驻（`opacity` 切换而不是 `if`），
+  /// 与系统 `TabView` 的行为对齐：切走再切回来，滚动位置和筛选状态都还在。
+  @State private var selection: MainTab = .shelf
+
   var body: some View {
-    TabView {
+    ZStack {
       ShelfView()
-        .tabItem { Label("书架", systemImage: "books.vertical.fill") }
+        .opacity(selection == .shelf ? 1 : 0)
+        .allowsHitTesting(selection == .shelf)
+        .accessibilityHidden(selection != .shelf)
+        // 看不见的那一页收不到 `onDisappear`，靠这个值补上「我不在台上」的事实。
+        .environment(\.isTabActive, selection == .shelf)
 
       MeView()
-        .tabItem { Label("我", systemImage: "person.crop.circle") }
+        .opacity(selection == .me ? 1 : 0)
+        .allowsHitTesting(selection == .me)
+        .accessibilityHidden(selection != .me)
+        .environment(\.isTabActive, selection == .me)
     }
-    .tint(Palette.accent)
-    // iOS 16+ 的 tab bar 默认是**半透明**的（iOS 26 起还是玻璃材质），
-    // 内容会从它底下穿过去——滚动的最后一行正好压在 tab 上，看起来就像
-    // 「tab 被内容遮住了」。`BarAppearance` 里的 UIKit 外观代理对这种新渲染
-    // 不再完全生效（尤其 iOS 26），所以必须在这里再声明一次：
-    // 背景**显式为不透明色**，日志/正文都不允许浸到 tab 上。
+    // 用 `safeAreaInset` 而不是 `overlay`：滚动的最后一行必须自动让出这 49pt，
+    // 否则它会压在栏上——那正是「底部 tab 持续显示」之外的另一个原始症状。
     //
-    // 两行缺一不可：`.visible` 让背景带存在（否则滚动边缘时它会被隐去），
-    // `.toolbarBackground(color,…)` 把颜色从玻璃换成画布同系的实色。
-    .modifier(OpaqueTabBarBackground())
+    // 栏被隐藏时**只降不透明度，不撤销这一段 inset**。撤销会让 safe area 变化、
+    // 子树重排，而 iOS 15 的 `NavigationView` 在转场中重排就会弹回（见上面第 2 条）。
+    // 代价是被 push 的页面底部多留 49pt 空白，而它们都是画布色的滚动页，
+    // 看不出来；阅读页则整页 `ignoresSafeArea(.bottom)`，完全不受影响。
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      TabBarHost(selection: $selection)
+    }
   }
 }
 
-/// 把 tab bar 背景钉成不透明实色（仅 iOS 16+ 有这些 API）。
+/// 只管「显示/隐藏底部栏」的那一小块。
 ///
-/// iOS 15 不需要：那里 `BarAppearance.apply()` 设的 `UITabBarAppearance`
-/// 就是唯一渲染路径，内容本来就穿不过去。
-private struct OpaqueTabBarBackground: ViewModifier {
-  func body(content: Content) -> some View {
-    if #available(iOS 16.0, *) {
-      content
-        .toolbarBackground(Palette.tabBar, for: .tabBar)
-        .toolbarBackground(.visible, for: .tabBar)
-    } else {
-      content
-    }
+/// 独立成一个视图，是为了把 `TabBarState` 的订阅关在这里：
+/// `hide()` 是在 push 转场的 `onAppear` 里调用的，如果 `MainView` 自己订阅它，
+/// 每次开关栏都会重算 `MainView.body`；虽然现在没有任何布局变化，
+/// 但让「转场中不要去动根视图」变成结构上的保证，比靠推理更可靠。
+private struct TabBarHost: View {
+  @Binding var selection: MainTab
+  @ObservedObject private var state = TabBarState.shared
+
+  var body: some View {
+    AppTabBar(selection: $selection)
+      .opacity(state.isHidden ? 0 : 1)
+      .allowsHitTesting(!state.isHidden)
+      .animation(.easeOut(duration: 0.2), value: state.isHidden)
   }
 }
 

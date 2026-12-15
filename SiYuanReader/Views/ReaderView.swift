@@ -150,8 +150,8 @@ struct ReaderView: View {
     // `GeometryReader` 只干一件事：**坐庄转屏**。
     //
     // 底部要留多少（`homeInset`）读的是 **window 的屏幕级安全区**
-    // （`TabBarController.windowBottomInset` = 家指示条高度：竖屏 34 / 横屏 21 / SE 0），
-    // 它**不含** tab bar——tab 已被 `transform` 移出屏幕（见 §12.8）。
+    // （`WindowSafeArea.bottomInset` = 家指示条高度：竖屏 34 / 横屏 21 / SE 0）。
+    // 页面本身铺满屏、底部栏已隐藏，所以这里只剩家指示条要躲。
     // 读 window 而不是 `geo.safeAreaInsets`：外层已经 `ignoresSafeArea(.bottom)`，
     // 那里的 insets 会被归零，拿不到真实值。
     //
@@ -159,7 +159,7 @@ struct ReaderView: View {
     // 而窗口尺寸变了它一定会——这就是转屏后重新读一次 `windowBottomInset` 的时机。
     // 内容不使用 geo 给的尺寸：`ZStack` 里的 `Color` 自己填满 proposed size。
     GeometryReader { _ in
-      let homeInset = TabBarController.windowBottomInset
+      let homeInset = WindowSafeArea.bottomInset
       let contentInset = homeInset + (nextEntry == nil ? 0 : Self.nextBarHeight)
 
       ZStack(alignment: .top) {

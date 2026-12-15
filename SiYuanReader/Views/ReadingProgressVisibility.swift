@@ -35,20 +35,62 @@ import SwiftUI
 /// 「没人看也发布」，等于把 bug 放回来；漂低了意味着统计永不刷新。
 /// 用 `@State` 记住本页当前是否已登记，就能把配对责任收在这一处。
 private struct ProgressVisibilityModifier: ViewModifier {
+  /// 所在的 tab 是否正被选中。见 `isTabActive` 的环境键。
+  @Environment(\.isTabActive) private var isTabActive
+  @State private var isOnScreen = false
   @State private var isRegistered = false
 
   func body(content: Content) -> some View {
     content
       .onAppear {
-        guard !isRegistered else { return }
-        isRegistered = true
-        ReadingProgress.shared.observerAppeared()
+        isOnScreen = true
+        sync()
       }
       .onDisappear {
-        guard isRegistered else { return }
-        isRegistered = false
-        ReadingProgress.shared.observerDisappeared()
+        isOnScreen = false
+        sync()
       }
+      .onChange(of: isTabActive) { _ in
+        sync()
+      }
+  }
+
+  /// 单一真相：「在屏幕上 **且** 所在 tab 是当前 tab」才算观察者。
+  ///
+  /// 这里必须同时看两件事，因为底部栏换成了自绘，两个 tab 的内容都常驻
+  /// （`opacity` 切换），隐藏的那个**不会**收到 `onDisappear`。
+  /// 若只按 `onAppear`/`onDisappear` 记账，「我」这一页会永远挂在观察者名单上，
+  /// `visibleObservers` 就再也不会归零——而它是 §12.7 那道发布闸门的一半，
+  /// 失效后深栈上的重绘又会把页面弹掉。
+  private func sync() {
+    let shouldRegister = isOnScreen && isTabActive
+    guard shouldRegister != isRegistered else { return }
+    isRegistered = shouldRegister
+    if shouldRegister {
+      ReadingProgress.shared.observerAppeared()
+    } else {
+      ReadingProgress.shared.observerDisappeared()
+    }
+  }
+}
+
+// MARK: - 当前 tab 是否选中
+
+/// 默认 `true`：不在 `MainView` 里的页面（被 push 出来的扉页/目录/正文）
+/// 本来就只有一个实例，不需要这个维度。
+private struct IsTabActiveKey: EnvironmentKey {
+  static let defaultValue = true
+}
+
+extension EnvironmentValues {
+  /// 本页所在的 tab 是否是当前选中的那个。
+  ///
+  /// 自绘的底部栏让两个 tab 的内容同时活着（这样切回来时滚动位置还在），
+  /// 代价是「看不见的那一页」收不到 `onDisappear`。凡是以
+  /// 「用户是否看得见」为前提的逻辑，都要多问一句这个值。
+  var isTabActive: Bool {
+    get { self[IsTabActiveKey.self] }
+    set { self[IsTabActiveKey.self] = newValue }
   }
 }
 

@@ -79,6 +79,10 @@ enum Metric {
   static let wideButtonHeight: CGFloat = 44
   static let hairlineWidth: CGFloat = 1 / 3  // 1px @3x
 
+  /// 自绘 tab bar 的高度（不含家指示条那一段——那一段由背景色铺满）。
+  /// 49pt 就是系统 tab bar 的标准高度，沿用它能保证竖屏下整条栏（49 + 34）看不出破绽。
+  static let tabBarHeight: CGFloat = 49
+
   /// 封面尺寸。**这组数字是能整除屏宽的唯一解**：
   /// 21.5 + 103 + 19 + 103 + 19 + 103 + 21.5 = 390
   /// 用 `coverWidth(in:)` 计算而不是硬编码 103，iPad / 大屏会自动摊开。
@@ -188,25 +192,14 @@ extension Color {
 // MARK: - 系统栏外观
 
 /// iOS 15 拿不到 `.toolbarBackground`（iOS 16 API），
-/// 但默认的 `UITabBar` / `UINavigationBar` 是**半透明毛玻璃**，
+/// 而默认的 `UINavigationBar` 是**半透明毛玻璃**，
 /// 我们这套设计的画布是纯色 `#F3F4F6`，毛玻璃会把下面的内容透上来变成脏色。
-/// 所以必须用 UIKit 外观代理强制成不透明色，并在 `traitCollectionDidChange`
-/// 时刷新——`UIColor(dynamicProvider:)` 在 appearance 代理里不会自动重解析。
+/// 所以必须用 UIKit 外观代理强制成不透明色。
 enum BarAppearance {
+  /// 只处理导航栏。**tab bar 已经不归系统管了**——底部栏是自绘的
+  /// （`Views/AppTabBar.swift`），所以这里不再设 `UITabBarAppearance`：
+  /// 留着它对渲染没有任何影响，只会让下一个人以为「tab 外观是这里配置的」。
   static func apply() {
-    let tab = UITabBarAppearance()
-    tab.configureWithOpaqueBackground()
-    tab.backgroundColor = UIColor { traits in
-      traits.userInterfaceStyle == .dark
-        ? UIColor(rgb: 0x17181A) : UIColor(rgb: 0xFAFAFA)
-    }
-    tab.shadowColor = UIColor { traits in
-      traits.userInterfaceStyle == .dark
-        ? UIColor(rgb: 0x2E2F32) : UIColor(rgb: 0xEFEFEF)
-    }
-    UITabBar.appearance().standardAppearance = tab
-    UITabBar.appearance().scrollEdgeAppearance = tab
-
     let nav = UINavigationBarAppearance()
     nav.configureWithOpaqueBackground()
     nav.backgroundColor = UIColor { traits in

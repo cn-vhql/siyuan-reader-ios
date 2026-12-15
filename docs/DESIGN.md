@@ -610,7 +610,8 @@ ToolbarSpacer(.fixed)
 | `Theme.swift` `CoverPalette.index(for:)` | **FNV-1a 手写哈希** | 不能用 `String.hashValue`：Swift 哈希带每进程随机 seed，重启后同一本书会换色 |
 | `ShelfModels.swift` `buildTree` | 用 **`path` 连边**，不是 `parent_id` | 思源文档的 `parent_id` 恒为空串（实测 `count(*) where type='d' and parent_id != ''` = 0） |
 | `ChapterListView` 缩进 | **只对前 2 层缩进**（4/20/36/44 封顶），第 3 层起用左侧 2pt 竖线 | 库最深 5 层，每层 16pt 缩进会吃掉 80pt 屏宽，标题只剩不到 100pt |
-| `BarAppearance.apply()` | 强制 tab bar / nav bar 不透明 | 这套画布是纯色，系统默认毛玻璃会透上来变脏色 |
+| `BarAppearance.apply()` | 强制 **nav bar** 不透明 | 这套画布是纯色，系统默认毛玻璃会透上来变脏色 |
+| `Views/AppTabBar.swift` | 底部栏**自绘**，不用 `TabView` | 系统 tab bar 是 tab 内容的兄弟节点，半透明与 push 不消失都治不了，见 §12.9 |
 | `webassets/app.css` | `--bg: #1b1c1e`（暗）与原生 canvas **完全同色** | 进出阅读页不跳色。衔接感靠「一模一样」而不是「几乎一样」 |
 | `ReadingProgress` | 只写 `UserDefaults`，存 `lastOpened` / `dailySeconds` / `monthlyDocs` | 纯本地，打开「我」页零请求、永远瞬时 |
 | `ReaderView` 计时 | `@State sessionStart` + `onAppear`/`onDisappear` 算差值 | 不用 Timer 累加：App 被杀时 Timer 会漏记，而差值是幂等的 |
@@ -634,7 +635,8 @@ SiYuanReader/
    ├─ ShelfView.swift        书架首页
    ├─ BookDetailView.swift   扉页（封面 + 继续阅读 + 目录预览）
    ├─ ChapterListView.swift  章节目录 + LooseDocsView
-   └─ MainView.swift         2 tab + MeView
+   ├─ MainView.swift         2 tab + MeView（自绘底部栏）
+   └─ AppTabBar.swift        底部栏本体
 ```
 
 **本次删掉的**：`DocListView.swift`（224 行，逐层 `listDocsByPath` 的老实现）、`DocNode`、`DocFileEntry`、`SiYuanAPI.listDocs`。理由：新树一次 SQL 拿全量，旧实现展开三层要三个来回；两个实现并存只会让后来的人选错。
@@ -696,6 +698,9 @@ SiYuanReader/
 
 ### 12.8 阅读路径的四项收口（2026-12-15 补）
 
+> ⚠️ **第 1、5 条已被 §12.9 推翻**：系统 tab bar 治不住，底部栏改为自绘。
+> 下面保留当时的分析，因为「为什么 `transform` 方案时有时无」是自绘的直接理由。
+
 1. **目录页、正文页不再显示底部 tab。**
 
    表面看是「`hidesTabBar` 没生效」，实际是 `TabBarHidden.swift` 里的**幂等性 bug**：
@@ -749,11 +754,53 @@ SiYuanReader/
    理由：散篇和书是同级内容，通栏卡把它们降格成「入口」，点进去还要在纯文字列表里再找一次。
    区分靠封面本身：`PaperCover`（白纸 + 稿纸线 + 装订线）vs `VolumeCover`（渐变 + 书脊）。
 
-5. **底部 tab 不再被滚动内容压住。**
+5. ~~**底部 tab 不再被滚动内容压住。**~~（已由 §12.9 的自绘栏取代）
    iOS 16+ 的 tab bar 默认半透明（iOS 26 是玻璃），内容会从底下穿过去。
    `MainView` 加 `OpaqueTabBarBackground`：`.toolbarBackground(Palette.tabBar, for: .tabBar)` +
    `.toolbarBackground(.visible, for: .tabBar)`。两行都要——`.visible` 让背景带存在（否则滚动边缘会隐去），
    上色那行把玻璃换成实色。iOS 15 走 `BarAppearance.apply()` 的旧路径，不需要这个。
+
+---
+
+### 12.9 底部 tab bar 改为自绘（2026-12-15 补，推翻 §12.8 第 1、5 条）
+
+**症状**：上一版仍有两个问题，时有时无——① 目录页/正文页底部**还顶着 tab**；
+② 书架滚动时 tab bar **变成半透明**，内容从底下穿过。
+
+**根因（两条其实是同一个）**：系统的 tab bar 归 `UITabBarController` 所有，
+是所有 tab 内容的**兄弟**节点，不是子节点。于是：
+
+| 症状 | 为什么上一版治不了 |
+|---|---|
+| push 后不消失 | 只能用「让栏退出布局」或「`transform` 移出屏幕」。前者的 safe area 变化会让 iOS 15 `NavigationView` 在转场中弹回（§12.7）；后者一旦系统重建 tab bar 实例，写入就丢了——这就是「时有时无」 |
+| 滚动后半透明 | `UITabBarAppearance` 对新建实例无效；`.toolbarBackground(…)` 在 `TabView` 上偶发被忽略。两套 API 各有各的不生效场景 |
+
+**决定：不跟系统 tab bar 搏斗，自己画一条。**
+
+| 机制 | 位置 | 说明 |
+|---|---|---|
+| `AppTabBar` | `Views/AppTabBar.swift` | 49pt 高 + 顶部发丝线，背景 `Palette.tabBar` 自己填；`.ignoresSafeArea(edges: .bottom)` 让家指示条那 34pt 也被铺满 |
+| `MainTab` 枚举 | 同上 | 两个 tab：书架 / 我 |
+| `.safeAreaInset(edge: .bottom, spacing: 0)` | `Views/MainView.swift` | 挂栏。用 inset 而不是 `overlay`，滚动的最后一行才会自动让出 49pt |
+| `TabBarState` | `Theme/TabBarState.swift` | `@Published isHidden` + 计数 + 0.35s 恢复延迟。`hidesTabBar()` 只是往里增减计数，**不改任何布局** |
+| `TabBarHost` | `Views/MainView.swift` | 把 `TabBarState` 的订阅关在这个小视图里，转场中不去重算 `MainView.body` |
+| `WindowSafeArea.bottomInset` | `Theme/WindowSafeArea.swift` | 从原 `TabBarController.windowBottomInset` 摘出来——隐藏 tab bar 的逻辑搬走了，但「屏幕级底部安全区」这个能力阅读页还要用 |
+
+**三个刻意的取舍**：
+
+1. **隐藏时只降不透明度，不撤销 `safeAreaInset`。** 撤销会让 safe area 变化、子树重排，
+   而 iOS 15 `NavigationView` 在转场中重排就会弹回。代价是被 push 的页面底部多留 49pt 空白——
+   它们都是画布色的滚动页，看不出来；阅读页整页 `ignoresSafeArea(.bottom)`，完全不受影响。
+2. **两个 tab 的内容都常驻**（`opacity` + `allowsHitTesting` 切换，而不是 `if`），
+   与系统 `TabView` 行为对齐：切走再切回来，滚动位置和筛选状态都还在。
+3. **因此新增环境键 `\.isTabActive`。** 看不见的那一页收不到 `onDisappear`，
+   而 §12.7 的发布闸门靠「观察者是否可见」计数。`tracksReadingProgress()` 现在必须
+   「在屏幕上 **且** 所在 tab 是当前 tab」才算观察者，否则「我」这一页会永远挂在名单上，
+   计数永不归零，闸门失效 → 深栈弹回的老 bug 会复活。
+
+**删掉的**：`Theme/TabBarHidden.swift`（`TabBarController`，用 `transform` 藏系统栏）、
+`MainView` 里的 `OpaqueTabBarBackground`、`BarAppearance.apply()` 中的 `UITabBarAppearance` 部分。
+
 
 ---
 
