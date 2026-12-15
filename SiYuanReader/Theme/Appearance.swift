@@ -1,4 +1,6 @@
 import SwiftUI
+// `UIUserInterfaceStyle` 在 UIKit 里，SwiftUI 不 re-export 它。
+import UIKit
 
 /// 外观模式：跟随系统 / 白天 / 黑夜。
 ///
@@ -49,6 +51,25 @@ final class AppearanceStore: ObservableObject {
       case .dark: return .dark
       }
     }
+
+    /// 交给 `UIWindow.overrideUserInterfaceStyle`。
+    ///
+    /// **为什么还要一份 UIKit 的表示：** `.preferredColorScheme` 只作用于
+    /// SwiftUI 的视图树，而 sheet、`confirmationDialog`、系统 alert 都是独立的
+    /// `UIViewController`——它们的 trait 不由那棵树的偏好决定（官方文档对这种
+    /// 「modal 不跟随」行为没有承诺，实测 iOS 15/16 稳定不生效）：
+    /// 设置页自己就是 sheet，于是「切了主题但设置页不变」变成了必现 bug。
+    ///
+    /// `overrideUserInterfaceStyle` 设在 **window** 上则连 modal 一起盖住，
+    /// 因为 modal 是 window 的 rootViewController 的子级，trait 从这里继承。
+    /// 这是唯一能「全局生效」的位置。
+    var userInterfaceStyle: UIUserInterfaceStyle {
+      switch self {
+      case .system: return .unspecified
+      case .light: return .light
+      case .dark: return .dark
+      }
+    }
   }
 
   private let key = "appearance.themeMode"
@@ -58,6 +79,8 @@ final class AppearanceStore: ObservableObject {
     didSet {
       guard mode != oldValue else { return }
       defaults.set(mode.rawValue, forKey: key)
+      // 立刻推到窗口上，见 `Mode.userInterfaceStyle` 的注释。
+      apply()
     }
   }
 
@@ -67,5 +90,18 @@ final class AppearanceStore: ObservableObject {
     // 新用户默认跟随系统，这是 iOS 上的默认预期。
     let stored = defaults.string(forKey: key) ?? ""
     self.mode = Mode(rawValue: stored) ?? .system
+  }
+
+  /// 把当前模式写到所有前台窗口上。
+  ///
+  /// 在 `didSet` 里调一次、在 `RootView.onAppear` 里再调一次：后者是因为
+  /// 窗口要等 SwiftUI 建好场景才存在，单例的 `init` 早于那一刻（那时
+  /// `connectedScenes` 还是空的）。
+  func apply() {
+    let style = mode.userInterfaceStyle
+    for window in WindowSafeArea.windows {
+      guard window.overrideUserInterfaceStyle != style else { continue }
+      window.overrideUserInterfaceStyle = style
+    }
   }
 }

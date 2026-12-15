@@ -14,6 +14,26 @@ enum WindowSafeArea {
     window?.safeAreaInsets.bottom ?? 0
   }
 
+  /// 屏幕顶部的安全区（状态栏 / 刘海）：竖屏 44～59，横屏 0。
+  ///
+  /// 书架页**不靠 SwiftUI 的安全区传播**来定位顶部搜索栏，而是直接用这个值。
+  /// 原因见 `ShelfView.body` 的注释：iOS 15 的 `NavigationView` 在
+  /// `.navigationBarHidden(true)` 且被 `ZStack` 包着做 tab 切换之后，
+  /// 会把子视图的 top safe area 报成 0，搜索栏于是被顶进状态栏。
+  /// window 的安全区是**屏幕级**的，不受任何容器状态影响，所以它永远是对的。
+  static var topInset: CGFloat {
+    window?.safeAreaInsets.top ?? 0
+  }
+
+  /// 所有前台 scene 的窗口。改 `overrideUserInterfaceStyle` 时要逐个设置。
+  static var windows: [UIWindow] {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+    let all = scenes.flatMap { $0.windows }
+    return all.isEmpty ? (window.map { [$0] } ?? []) : all
+  }
+
   /// 当前 key window（多 scene 下不用已废弃的 `keyWindow`）。
   private static var window: UIWindow? {
     let scenes = UIApplication.shared.connectedScenes

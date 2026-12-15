@@ -92,7 +92,19 @@ enum Metric {
     (totalWidth - gridMargin * 2 - gridSpacing * 2) / 3
   }
 
-
+  /// 书架格子的**书名区**固定高度（两行）。
+  ///
+  /// 为什么是固定值而不是 `.lineLimit(2, reservesSpace: true)`：后者是 iOS 16
+  /// API，本项目最低 iOS 15。而不用「就让它自然高」的原因更明确——书架是网格，
+  /// 一格一个高度的话同一行里「两字书名」和「十一个字书名」会把下一行推歪，
+  /// 整屏看起来像散架。固定两行高度 = 所有格子底部自动对齐，
+  /// 一行的书名下面留白，反而读起来更整齐。
+  ///
+  /// 系数 1.2 对齐系统的默认行高比例（`UIFont.systemFont(ofSize: 13).lineHeight
+  /// ≈ 15.5`）；先 `rounded()` 再乘 2，避免半像素让两行文字互相抱在一起。
+  static func cellTitleHeight(fontSize: CGFloat) -> CGFloat {
+    (fontSize * 1.2).rounded() * 2
+  }
 
   /// 书架分区横滑时，卡片（封面）的宽度。
   ///
@@ -223,5 +235,13 @@ enum BarAppearance {
     }
     UINavigationBar.appearance().standardAppearance = nav
     UINavigationBar.appearance().scrollEdgeAppearance = nav
+
+    // List（实为 `UITableView`）的背景不归 SwiftUI 管：iOS 15 没有
+    // `.scrollContentBackground(.hidden)`（iOS 16 API），`.background(_:)` 加在
+    // `List` 上会被 `UITableView` 自己的 `backgroundColor` 盖住。
+    // 默认值又是系统分组底色（浅灰 / 纯黑），与我们的 canvas 差一层，
+    // 切到暗色时尤其明显——用户看到的「主题没全局生效」有一半来自这里。
+    // 改成透明，背景统一交给 SwiftUI 的 `.background(Palette.canvas)` 画。
+    UITableView.appearance().backgroundColor = .clear
   }
 }

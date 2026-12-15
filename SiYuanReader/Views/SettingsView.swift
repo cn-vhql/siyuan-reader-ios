@@ -43,6 +43,10 @@ struct SettingsView: View {
         }
       }
       .listStyle(.insetGrouped)
+      // List 的 `UITableView` 背景已在 `BarAppearance.apply()` 里置为透明，
+      // 所以这里的画布色才真能露出来——否则 insetGrouped 的系统分组底色
+      // 会盖在它上面，暗色下就是一块系统灰。
+      .background(Palette.canvas.ignoresSafeArea())
       .navigationTitle("设置")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

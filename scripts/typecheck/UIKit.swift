@@ -46,10 +46,17 @@ open class UINavigationBarAppearance: UITabBarAppearance {}
 
 /// 仅用于 typecheck：真实 UIKit 里 `UIView` 是 `UIResponder` 子类，
 /// 这里只需要声明本项目用到的少量成员（`performWithoutAnimation`、transform 等）。
+/// 与 `UITraitCollection.UserInterfaceStyle` 同形的独立类型。
+/// 真 UIKit 里这两个是**不同的**类型（`UIUserInterfaceStyle` 是 NS_ENUM，
+/// 用在 `overrideUserInterfaceStyle` 上），混用会编译不过，所以桩里也分开声明。
+public enum UIUserInterfaceStyle { case unspecified, light, dark }
+
 open class UIView: NSObject {
   public static func performWithoutAnimation(_ actionsWithoutAnimation: () -> Void) {
     actionsWithoutAnimation()
   }
+  public var overrideUserInterfaceStyle: UIUserInterfaceStyle = .unspecified
+  public var backgroundColor: UIColor?
   public var transform: CGAffineTransform = .identity
   public var isUserInteractionEnabled: Bool = true
   public var bounds: CGRect = .zero
@@ -64,6 +71,12 @@ open class UITabBar: UIView {
   public var standardAppearance: UITabBarAppearance?
   public var scrollEdgeAppearance: UITabBarAppearance?
   public var isHidden: Bool = false
+}
+
+/// `UITableView` 只用到外观代理那一条（清掉 `List` 的系统分组底色），
+/// 所以只声明 `appearance()` 与 `backgroundColor`。
+open class UITableView: UIView {
+  public static func appearance() -> UITableView { UITableView() }
 }
 
 open class UINavigationBar: NSObject {
