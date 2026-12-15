@@ -111,14 +111,19 @@ struct ReaderView: View {
     .task(id: entry.docId) {
       // 从目录/搜索进入新的根文档时重置历史，否则会跨文档串味
       history.removeAll()
-      currentDocId = entry.docId
+
+      let id = entry.docId
+      currentDocId = id
       currentTitle = entry.title
-      await load(docId: entry.docId, title: entry.title)
+      await load(docId: id, title: entry.title)
     }
     .onAppear {
+      // 先关闸门再记一笔：`markOpened` 会写阅读进度，而此刻 push 转场才刚开始。
+      // 阅读期间不需要（也不应该）刷新书架——用户看不到它，重绘只会把导航栈弹掉。
+      ReadingProgress.shared.readingAppeared()
       // 打开即记一笔，用来喂书架上的「继续阅读」。
-      // 直接调即可：`markOpened` 内部会把 `@Published` 的发布推迟到
-      // push 转场之后，不会让观察者在转场中重绘（见该方法的注释）。
+      // 直接调即可：`markOpened` 内部有发布闸门 + 转场延迟，不会让观察者在
+      // 转场中重绘（见该方法的注释）。
       // 就地跳转（handleSiYuanLink）不走这里，那个路径在 load() 里自己记。
       ReadingProgress.shared.markOpened(docId: currentDocId ?? entry.docId)
       sessionStart = Date()
@@ -128,6 +133,8 @@ struct ReaderView: View {
         ReadingProgress.shared.addReadingTime(Int(Date().timeIntervalSince(sessionStart)))
       }
       sessionStart = nil
+      // 退出时才开闸门，攒下的统计在这次转场结束之后补发一次。
+      ReadingProgress.shared.readingDisappeared()
     }
   }
 
@@ -201,7 +208,8 @@ struct ReaderView: View {
       payload = loaded
       currentDocId = docId
       currentTitle = loaded.title.isEmpty ? (title ?? entry.title) : loaded.title
-      // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇
+      // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇。
+      // 此时闸门关着（阅读页在屏），这次写入不会发布——也不会把导航栈弹掉。
       ReadingProgress.shared.markOpened(docId: docId)
     } catch {
       // 失败时保留 payload（便于「返回上一篇」），但 errorText 会让错误页优先显示

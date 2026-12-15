@@ -83,6 +83,10 @@ struct ShelfView: View {
       .sheet(isPresented: $showSettings) {
         SettingsView().environmentObject(state)
       }
+      // 登记为 `ReadingProgress` 观察者：本页被 push 盖住时关掉发布闸门。
+      // 不登记的话，扉页/目录压在下面重绘会把上面两层导航一起弹掉（见
+      // `tracksReadingProgress` 的注释）。
+      .tracksReadingProgress()
       .task { await reload() }
     }
   }

@@ -20,6 +20,30 @@ final class ReadingProgress: ObservableObject {
   @Published private(set) var monthDailySeconds: [Double] = []
   @Published private(set) var weekActiveDays: [Bool] = []
 
+  // MARK: - 发布闸门
+
+  /// 屏幕上还有几个「观察本对象的视图」。
+  ///
+  /// 发布**只在有人看的时候**发生（`canPublish`）。这不是省性能，
+  /// 是 iOS 15 `NavigationView` 的一条硬约束：**栈深 ≥3 时，被压在下面的
+  /// 视图只要因 `@Published` 重绘一次，系统就会把上面两层一起弹掉**。
+  /// 现象是「点进去闪一下退回上一页」，而且只在深路径上出现——
+  /// 这正是本项目里唯一的 3 层路径：书架 → 扉页 → 目录 → 正文（问题 #9）。
+  /// 从书架直接点文稿是 2 层，所以一直是好的；搜索进正文也是 2 层，也好。
+  /// 苹果论坛上同一现象的讨论与「暂停发布」解法：
+  /// https://developer.apple.com/forums/thread/665369
+  private var visibleObservers = 0
+
+  /// 当前有几个阅读页在屏幕上。阅读页期间一律不发布：
+  /// 用户看不到书架，此时发布没有任何收益，只有把导航栈弹掉的风险。
+  private var readingDepth = 0
+
+  /// 有变更待发布（在 `canPublish` 为真之前只记账，不发）。
+  private var needsRefresh = false
+
+  /// 转场时长。push/pop 约 0.35s，取 0.4s 覆盖全程。
+  private static let publishDelay: UInt64 = 400_000_000
+
   private let defaults = UserDefaults.standard
   private let dayFormatter = DateFormatter()
   private let monthFormatter = DateFormatter()
@@ -39,15 +63,46 @@ final class ReadingProgress: ObservableObject {
 
   // MARK: - 记录
 
+  // MARK: - 观察者登记
+
+  /// 观察本对象的视图**出现**时调用（`ShelfView` / `BookDetailView` / `MeView`）。
+  ///
+  /// 它们在被 push 盖住时 `onDisappear` 里调 `observerDisappeared()`，
+  /// 于是「压在下面的书架/扉页」会把发布闸门关掉——这是修
+  /// 「目录 → 正文闪退上一页」的关键，见 `visibleObservers` 的注释。
+  func observerAppeared() {
+    visibleObservers += 1
+    flushIfPossible()
+  }
+
+  /// 观察本对象的视图**被盖住/消失**时调用。
+  func observerDisappeared() {
+    visibleObservers = max(visibleObservers - 1, 0)
+  }
+
+  /// 阅读页出现。阅读期间不发布（用户看不到统计，发了只有风险）。
+  func readingAppeared() {
+    readingDepth += 1
+  }
+
+  /// 阅读页消失。退出时才把攒下的变更补发（带转场延迟，见 `flushIfPossible`）。
+  func readingDisappeared() {
+    readingDepth = max(readingDepth - 1, 0)
+    flushIfPossible()
+  }
+
+  /// 闸门：有人看，且没有阅读页压在上面。
+  private var canPublish: Bool { visibleObservers > 0 && readingDepth == 0 }
+
   /// 打开文档时调用。
   ///
-  /// **写盘立即发生，但 `@Published` 的发布延到下一帧。**
+  /// **写盘立即发生，`@Published` 的发布则被闸门挡住后延。**
   ///
   /// 为什么要分离：本方法的典型调用点是 `ReaderView.onAppear`，那一刻
   /// 系统 push 转场正在播放。观察本对象的 `ShelfView` / `BookDetailView`
   /// 都在 `background` 上挂了隐藏的 `NavigationLink`；转场中重绘会让
   /// iOS 15 的 `NavigationView` 重建导航栈，把刚推入的页面弹回去
-  /// （「点进正文闪一下退回扉页」就是这个）。详见 `deferPublish()`。
+  /// （「点进正文闪一下退回扉页」就是这个）。详见 `flushIfPossible()`。
   func markOpened(docId: String) {
     var map = defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]
     map[docId] = Date().timeIntervalSince1970
@@ -71,7 +126,8 @@ final class ReadingProgress: ObservableObject {
       }
       defaults.set(monthly, forKey: Keys.monthlyDocs)
     }
-    deferPublish()
+    needsRefresh = true
+    flushIfPossible()
   }
 
   /// 离开阅读页时调用，累加本次时长
@@ -92,22 +148,32 @@ final class ReadingProgress: ObservableObject {
     defaults.set(map, forKey: Keys.dailySeconds)
     // 这一条来自 `onDisappear`（出栈转场），同样不能当场发布——
     // 否则书架在 pop 动画中重绘，表现为「返回到一半列表跳了一下」。
-    deferPublish()
+    needsRefresh = true
+    flushIfPossible()
   }
 
-  /// 把 `refresh()`（即 `@Published` 的发布）推迟到导航转场之后。
+  /// 闸门开了才把 `refresh()`（即 `@Published` 的发布）排上，并且延到转场之后。
   ///
-  /// 不用 `Task.yield()`：那只能躲开当前帧，而 push/pop 转场要持续约 0.35s
-  /// （约 20 帧）。观察者在这段时间里任何一帧重绘，都可能让 iOS 15 的
-  /// `NavigationView` 重建导航栈、把刚推入的页面弹回去。
-  /// 用 0.4s 覆盖整个转场，代价只是统计数字晚 0.4s 出现——用户看不到。
+  /// 两级保护，缺一不可：
   ///
-  /// 写盘本身仍然是同步的：`mostRecentDocId` 直接读 `UserDefaults`，
-  /// 所以「打开后立即退出」也不会丢记录。
-  private func deferPublish() {
+  /// 1. **闸门**（`canPublish`）：栈深 ≥3 时，被压在下面的视图一重绘，
+  ///    iOS 15 的 `NavigationView` 就把上面两层弹掉。光靠延时没用——
+  ///    延时只是把弹回从「立刻」推迟到 0.4s 后，用户照样看到「进去又出来」。
+  ///    所以只要扉页/目录压在下面（`visibleObservers == 0`）或阅读页在屏
+  ///    （`readingDepth > 0`），就只记账不发布。
+  /// 2. **延时**：转场约 0.35s（约 20 帧），其间任何一帧重绘都可能触发
+  ///    同一次重建。用 0.4s 覆盖全程。不用 `Task.yield()`：那只能躲开当前帧。
+  ///
+  /// 写盘本身始终是同步的：`mostRecentDocId` 直接读 `UserDefaults`，
+  /// 所以「打开后立即退出」也不会丢记录，闸门只影响统计数字何时刷新——
+  /// 而用户看不到统计的那段时间（在正文里/在目录里）本来也不需要它刷新。
+  private func flushIfPossible() {
+    guard needsRefresh, canPublish else { return }
     Task { @MainActor [weak self] in
-      try? await Task.sleep(nanoseconds: 400_000_000)
-      self?.refresh()
+      try? await Task.sleep(nanoseconds: Self.publishDelay)
+      guard let self, self.needsRefresh, self.canPublish else { return }
+      self.needsRefresh = false
+      self.refresh()
     }
   }
 
@@ -135,6 +201,7 @@ final class ReadingProgress: ObservableObject {
     [Keys.lastOpened, Keys.docProgress, Keys.dailySeconds, Keys.monthlyDocs].forEach {
       defaults.removeObject(forKey: $0)
     }
+    needsRefresh = false
     refresh()
   }
 

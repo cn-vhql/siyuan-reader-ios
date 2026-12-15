@@ -50,6 +50,8 @@ struct MeView: View {
       .sheet(isPresented: $showSettings) {
         SettingsView().environmentObject(state)
       }
+      // 同 `ShelfView`：自己也在盯统计，被 push 盖住时要把闸门关上。
+      .tracksReadingProgress()
     }
     .navigationViewStyle(.stack)
   }
