@@ -2,7 +2,8 @@
 
 思源笔记（SiYuan）**只读** iOS 阅读器，最低支持 **iOS 15.0**。
 
-- 原生 SwiftUI 外壳：笔记本 → 目录树 → 正文 → 全文搜索
+- 原生 SwiftUI 外壳：**书架（3 列封面网格）** → 扉页 → 目录树 → 正文，顶部搜索框进全文搜索
+- 首页风格对齐微信读书：统计卡横滑、按笔记本 chip 筛选、暗色模式同一套 token
 - `WKWebView` 渲染 Markdown（markdown-it + KaTeX + Mermaid + highlight.js，全部内置离线，不依赖 CDN）
 - 图片经自定义 scheme `siyuan-asset://` 由原生代理，自动注入 `Authorization` 头（思源 `/assets/*` 需要鉴权）
 - 文档内 `siyuan://` 引用**就地替换正文**并维护阅读历史，长文连续跳转不会堆爆导航栈
@@ -10,16 +11,28 @@
 
 ## 只读保证
 
-`SiYuanReader/Net/SiYuanAPI.swift` 只使用以下 6 个接口：
+这条不是承诺，是**代码结构上的事实**：`SiYuanAPI` 全部只有 5 个端点，没有任何
+创建 / 更新 / 删除 / 移动 / 打标签的方法。所有请求只能经由 `envelope(_:body:)`
+与 `runReadOnlySQL(_:)` 两个出口发出，后者还额外带 `mode: "readonly"`。
+
+> 历史说明：2026-12-15 删除了 `SiYuanAPI+Write.swift` / `SiYuanAPI+Cards.swift` /
+> `CardModels.swift` 共 601 行（已编译进产物但无调用方）。它们服务的是已废弃的
+> 「可写笔记编辑器」方案。其中的内核实测结论（索引延迟、`createDocWithMd` 重名行为等）
+> 已完整存档到 `docs/DESIGN.md` §13，将来若要加写入不必重跑验证。
+
+`SiYuanReader/Net/SiYuanAPI*.swift` 只使用以下 5 个接口：
 
 | 用途 | 接口 | 只读依据 |
 |---|---|---|
 | 连通性校验 | `POST /api/system/version` | 无参只读 |
 | 笔记本列表 | `POST /api/notebook/lsNotebooks` | 无参只读 |
-| 目录树 | `POST /api/filetree/listDocsByPath` | 内部接口，实测只读（见下） |
+| 目录树 / 书架 | `POST /api/query/sql` **带 `mode: "readonly"`** | 内核强制只读（一次查询拿全库文档树） |
 | 全文搜索 | `POST /api/search/fullTextSearchBlock` | 内部接口，实测只读（见下） |
-| 文档正文（Markdown） | `POST /api/export/exportMdContent` | 文档列出为导出，不修改源文档 |
-| 链接跳转解析 | `POST /api/query/sql` **带 `mode: "readonly"`** | 内核强制只读 |
+| 文档正文（Markdown） | `POST /api/export/exportMdContent` | 文档列为导出，不修改源文档 |
+
+> 早期版本用 `/api/filetree/listDocsByPath` 逐层展开目录，现已全部换成 SQL 全树查询：
+> 一次请求拿到整棵文档树（5 层深目录不用点 5 次），且能拿到 `ial` 里的 `title-img` / `icon`
+> 用于生成封面。旧接口是内部接口、不返回 `ial`，两个好处都拿不到。
 
 ### `/api/query/sql` 必须显式传 `mode: "readonly"`
 
@@ -29,13 +42,13 @@
 
 也就是说，**不传 `mode` 时内核允许 `INSERT`/`UPDATE`/`DELETE`/DDL 并真的执行**。客户端里的 `hasPrefix("select")` 只是本地栅栏，真正的保证必须来自内核的 `readonly` 模式。代码中两者都做了。
 
-### 两个接口不在公开 API 文档中
+### 一个接口不在公开 API 文档中
 
-`/api/filetree/listDocsByPath` 与 `/api/search/fullTextSearchBlock` 只出现在 `kernel/api/router.go`，官方文档的「行为语义」段对这类接口的说明是：
+`/api/search/fullTextSearchBlock` 只出现在 `kernel/api/router.go`，官方文档的「行为语义」段对这类接口的说明是：
 
 > 只有在本文档中设有独立接口说明的接口属于公开 API。其他内核路由和 `/api/transactions` 操作属于内部实现，除非另有说明，否则**不承诺兼容性和行为稳定性**
 
-因此这两处的响应模型全部用可选类型解码（`name: String?` 等），字段消失时退化而不是崩溃。
+因此这里的响应模型全部用可选类型解码（`content: String?` 等），字段消失时退化而不是崩溃。
 
 > 若要彻底防误写，可在网关层按路径白名单拦截，或给 API token 单独部署只读代理。
 
@@ -44,9 +57,11 @@
 ```
 SiYuanReader/
   App/            入口 SiYuanReaderApp + 根视图（登录 / 主界面切换）
-  Model/          DTO（Models.swift）与 AppState
-  Net/            SiYuanAPI、siyuan-asset:// 代理、Keychain
-  Views/          LoginView / MainView / DocListView / SearchView / ReaderView / SettingsView / ReaderWebView
+  Model/          DTO（Models.swift）、AppState、ShelfModels（书架树）、ReadingProgress
+  Net/            SiYuanAPI（基类 + +Tree SQL 全树）、siyuan-asset:// 代理、Keychain
+  Theme/          Palette / Metric / Typo / CoverPalette / BarAppearance + 通用组件
+  Views/          LoginView / MainView / ShelfView / BookDetailView / ChapterListView /
+                  SearchView / ReaderView / SettingsView / ReaderWebView
   Resources/
     Info.plist
     Assets.xcassets/   AppIcon 全尺寸 + AccentColor
@@ -130,11 +145,11 @@ docker run --rm -v "$PWD":/src -w /src swift:5.10-jammy \
 - **✅ 语言 alias**：`html` 由 `xml` 提供，`shell` 由 `bash` 提供，`verify-langs.js` 会一并核对。
 - **任务列表标记**：思源除 `[ ]`/`[x]` 还有 `[/]` 进行中、`[-]` 已取消、`[>]` 顺延、`[?]` 待定。`exportMdContent` **默认会把这些全归一化成 `[X]`**，必须传 `preserveTaskMarkers: true`；`reader.js` 再按标记画对应样式。
 - **目录条目 `name` 是标题不是文件名**：内核 `newDocTreeFile` 里 `ret.Name = ial["title"]`，且空标题文档会是空串（配合 `titleEmpty`），要用 `path` 末段去 `.sy` 做回退。
-- **`listDocsByPath` 会静默截断**：默认 `maxListCount` 取配置文件里的值，超出不报错只少返回；传 `maxListCount: 0` 才是不限制。
+- **文档块的 `parent_id` 恒为空串**：`select count(*) from blocks where type='d' and parent_id != ''` 实测为 0。文档父子关系只存在于 `path` 里，建树**必须用 `path` 连边**。
 - **`WKURLSchemeTask` 回调线程**：WebKit 内部通过 `callOnMainRunLoopAndWait` 执行协议方法，所有 `didReceive`/`didFinish`/`didFail` 必须在主线程、且与 `stopURLSchemeTask:` 串行；否则抛 `NSInternalInconsistencyException`（"This task has already been stopped"）。本项目用锁内「原子摘盒 + 判定」达成，参见 `AssetSchemeHandler.claim(_:)`。
 
 ## 已知限制
 
 - 文档内 `((块引用))` 若指向非文档块，只能跳到其所属文档，不做块级定位与高亮。
 - 无离线正文缓存；断网后仅能看已打开过的文档（WKWebView 自身缓存不可靠）。
-- 目录树按需展开（`listDocsByPath` 逐层请求），超大笔记本首层会慢一点。
+- 目录树整本一次拉取（`/api/query/sql` 全库文档树）；超大笔记本首次加载约 1–2s，之后进书零请求。

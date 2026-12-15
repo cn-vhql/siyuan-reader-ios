@@ -3,16 +3,17 @@ import Foundation
 /// 思源统一响应信封。
 ///
 /// 必须声明在类型作用域而非 `envelope(_:body:)` 内部：Swift 不允许在泛型函数里嵌套类型。
-private struct Envelope<T: Decodable>: Decodable {
+struct Envelope<T: Decodable>: Decodable {
   let code: Int
   let msg: String?
   let data: T?
 }
 
-/// 思源内核 HTTP API 的**只读**封装。
+/// 思源内核 HTTP API 封装。
 ///
-/// 这里刻意只保留查询类接口，不提供任何 create/update/delete/rename/move 能力，
-/// 使「客户端只读」成为结构性保证，而不是约定。
+/// **只有读取接口与传输层。** App 里唯一发 POST 的地方是 `envelope` / `runReadOnlySQL`，
+/// 两者都只打只读端点（后者还带 `mode: "readonly"`）。没有创建 / 更新 / 删除 / 移动 /
+/// 打标签的任何代码路径——这是 README「只读保证」在代码上的对应物，不要往里加写方法。
 struct SiYuanAPI {
   let server: ServerConfig
   private let session: URLSession
@@ -27,7 +28,7 @@ struct SiYuanAPI {
   /// 拼接接口地址。endpoint 形如 `/api/xxx`，
   /// 用 URL(string:relativeTo:) 而不是 appendingPathComponent，
   /// 后者会把 baseURL 里已有的子路径（如反向代理的 /siyuan）和末尾斜杠处理错。
-  private func endpointURL(_ endpoint: String) -> URL? {
+  func endpointURL(_ endpoint: String) -> URL? {
     var base = server.baseURL.absoluteString
     if !base.hasSuffix("/") { base += "/" }
     let path = endpoint.hasPrefix("/") ? String(endpoint.dropFirst()) : endpoint
@@ -35,7 +36,8 @@ struct SiYuanAPI {
     return url.absoluteURL
   }
 
-  private func envelope<T: Decodable>(_ endpoint: String, body: [String: Any]) async throws -> T {
+  /// 严格版：要求 `data` 存在。读取类接口用这个，`data` 缺失即视为异常。
+  func envelope<T: Decodable>(_ endpoint: String, body: [String: Any]) async throws -> T {
     guard let url = endpointURL(endpoint) else { throw APIError.badURL(endpoint) }
 
     var request = URLRequest(url: url, timeoutInterval: 25)
@@ -79,22 +81,6 @@ struct SiYuanAPI {
     return payload.notebooks.filter { !($0.closed ?? false) }
   }
 
-  /// 目录列表。
-  ///
-  /// 两点来自内核源码（kernel/api/filetree.go 的 listDocsByPathContract）：
-  /// 1. `maxListCount` 默认取 `conf.fileTree.maxListCount`，**超出会静默截断**；
-  ///    传 0 表示不限制（内核将其视为 math.MaxInt）。
-  /// 2. 该接口未出现在官方公开 API 文档中，属于内部接口，不承诺兼容性——
-  ///    因此上层必须容忍字段缺失（下文全部用可选类型解码）。
-  func listDocs(notebookId: String, path: String = "/") async throws -> [DocFileEntry] {
-    struct Payload: Decodable { let files: [DocFileEntry]? }
-    let payload: Payload = try await envelope(
-      "/api/filetree/listDocsByPath",
-      body: ["notebook": notebookId, "path": path, "maxListCount": 0]
-    )
-    return payload.files ?? []
-  }
-
   /// 全文搜索，分页
   func fullTextSearch(keyword: String, page: Int = 1, pageSize: Int = 20) async throws -> SearchPage {
     struct Payload: Decodable {
@@ -131,7 +117,6 @@ struct SiYuanAPI {
     return (payload.content ?? "", payload.hPath ?? "")
   }
 
-  /// 只读 SQL：解析块 / 文档归属关系，用于链接跳转
   /// 只读 SQL。
   ///
   /// 必须显式传 `mode: "readonly"`：官方文档（docs/API.zh-CN.md 的 `/api/query/sql` 段）
@@ -162,6 +147,14 @@ struct SiYuanAPI {
       throw APIError.decoding("SQL 响应结构异常")
     }
     return rows
+  }
+
+  /// 转义单引号，防止 SQL 字符串字面量被用户输入闭合。
+  ///
+  /// 只读 SQL 也逃不掉这个问题：`/api/query/sql` 的 `mode: "readonly"` 只限制**写操作**，
+  /// 不限制 SQL 结构。筛选里的笔记本 id、文档 id 都来自服务端，但仍按不可信处理。
+  static func sqlEscape(_ value: String) -> String {
+    value.replacingOccurrences(of: "'", with: "''")
   }
 
   /// 块 ID → 所属文档 ID（用于块引用跳转）

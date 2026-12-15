@@ -1,0 +1,722 @@
+# SiYuan Reader 移动端设计稿 v1
+
+> **读法：本文有三轮迭代，最新一轮是第 12 节（已落地）。**
+> 第 1–9 节是「笔记列表 + 可写编辑器」方案（**已废弃**，代码已删除，弃用理由与实测记录见 §13），
+> 第 11 节是调研修正，第 **12** 节是最终采用的「书架即封面」方案。
+> 全文带 ✅ 的平台行为，都是在本地 SiYuan 3.6.1 内核上用真实请求验过的，不是看文档推的。
+>
+> 版本状态（2026-12-15）：§12 的代码全部落地（书架/扉页/目录/我/搜索 五页），
+> 本机无 Swift 工具链，渲染效果待 CI 出包后在真机确认。
+
+---
+
+## 0. 当前状态速查
+
+| 问题 | 答案 |
+|---|---|
+| 现在是什么产品？ | **只读**阅读器，2 tab（书架 / 我），搜索走顶部搜索框 push |
+| 写操作存在吗？ | **不存在**。`SiYuanAPI` 只有 5 个只读端点（见 README） |
+| 哪些章节还有效？ | §11（调研结论）、**§12（当前方案）**、附录（内核实测数据） |
+| 哪些章节已废？ | §1–§9（笔记列表 + 可写编辑器，代码已删，仅存档论证）、§10（已无待定项） |
+| 想加回笔记列表怎么办？ | 读 §13 的废弃理由与实测记录，别重走一遍 |
+
+---
+
+## 1. 结论先行
+
+**（已废弃，历史存档。** 这是 2026-12-14 的方案，后来被 §12 推翻。
+保留是为了记住「当初为什么那么想」，以及每一条错在哪，详见 §8.3。**）**
+
+三件事定了：
+
+1. **砍掉卡片流，只做列表。** 列表是默认也是唯一形态，不提供图库切换。
+2. **砍掉抽屉侧边栏。** 底部 tab + 导航栏按钮，一级入口全部可见。
+3. **v1 编辑器 = Markdown 源码编辑。** 保存时整篇替换正文。
+
+依据在下一节，不认同可以只改这里、不动后面。
+
+---
+
+## 2. 为什么不做卡片、不做抽屉
+
+这两条本来是照 flomo 抄的，调研后都推翻了。
+
+### 2.1 卡片的成本是垂直空间，而笔记首页的主任务是扫标题
+
+- 小屏一屏放不下 4 张卡片（一屏通常 ≤3 张）；列表一屏 7–8 行。
+- 笔记 App 首页唯一的工作是「把你送到想看的那篇」，扫标题就是主任务。卡片塞 4 行摘要，是在跟标题抢注意力。
+- 主流做法一致：Apple 备忘录是列表/图库可切，Bear 是纯列表 + 分隔线，Obsidian 是纯列表。**没有一个把卡片当默认。**
+
+### 2.2 抽屉式导航的代价有量化数据
+
+NN/g 对 179 名用户 × 6 个真实站点的测试（移动端）：
+
+| 指标 | 隐藏式（汉堡/抽屉） | 组合式（可见 + 隐藏） |
+|---|---|---|
+| 导航实际被使用率 | 57% | 86%（**1.5×**） |
+| 内容可发现性 | 基准 | **高 20%+** |
+| 任务难度评分 | 基准 | **低 11%** |
+| 任务耗时 | 基准 | **低 15%** |
+
+四个原因：图标可注意度低、信息气味低（图标不说里面有什么）、多一步展开成本、缺标准。
+NN/g 的建议：**≤4 个一级入口就直接摆出来**，超过 4 个才考虑隐藏。
+
+**旁证**：印象笔记 2020 年移动端改版的核心动作就是「去抽屉式设计」——旧版首页要在列表栏与笔记页之间来回切换才能找到功能/笔记本/笔记，新版保留底栏「+」、删掉抽屉，官方理由是「用户不需要在抽屉式导航和笔记列表页来回切换，屏效大大提升」。
+
+### 2.3 如果将来要加回卡片，怎么加才对
+
+不是新做一套卡片设计，而是**同一组件的两种密度**（Oxy Bloom NoteCard 的做法）：
+
+| | grid（卡片） | row（列表，v1 采用） |
+|---|---|---|
+| padding / radius | 16 / 12 | 12 / 8 |
+| 标题 | 2 行 | 1 行 |
+| 摘要 | 4 行 | 1 行 |
+| 标签 | 独立一行 | 折进元信息行 |
+| min-height | — | 72（v1 取 64） |
+
+**硬约束：一个屏幕只能用一种分隔策略。** 上面几张卡片、下面几条分隔线，用户会读成两个不同的列表。这是列表设计里最常见的失败模式。
+
+---
+
+## 3. 信息架构
+
+```
+Tab 1  书架    3 列封面网格 + 笔记本 chip 筛选     ← 已落地（第 12 节）
+Tab 2  我      统计 / 服务器 / 设置               ← 已落地
+       搜索    首页顶部搜索框 push 进来的独立页      ← 不占 tab
+```
+
+> **本节原方案的 3 tab（笔记/笔记本/搜索）已被第 12 节推翻。**
+> 最终结论是「只留一个搜索入口」：一个顶部搜索框 + 不占 tab。
+>
+> 原论证里仍然成立的部分（保留供参考）：
+> - 搜索**不应该和另一个搜索框并存**——两个入口做同一件事，用户不知道该用哪个。
+> - Apple 备忘录在 iOS 26 把搜索栏**从顶部移到底部**，官方效率理由是「省掉一次下滑 + 一次点击」。
+> - iOS 26 原生给了 `Tab(role: .search)`——搜索被渲染成 tab bar 末端的独立按钮（`https://developer.apple.com/videos/play/wwdc2025/323/`）。
+>
+> 不成立的部分：当时假设「搜索很重要所以要占一个常驻 tab」。实际上搜索是低频动作，
+> 而**正文页占屏时间最长**——把六分之一屏宽长期给一个低频入口是亏的。
+> 参考图也证明「顶部搜索框 + 不占 tab」同样自洽。
+
+所以：Tab 1 里**没有搜索框**，只有 chip 行；搜索的全部职责归原来的 Tab 3。
+
+> ⚠️ 上面这段**也是旧方案**（3 tab 版）。iOS 26 的 `Tab(role: .search)` 和 iOS 15 的 tab 内 `.searchable`
+> 都未采用。当前实现见 §12：2 tab + 顶部自绘搜索框 push 进 `SearchView`。
+> 不采用 `.searchable` 的理由是实测：iOS 15 下切 tab 后搜索框阴影不消失。
+
+---
+
+## 4. 页面规格
+
+### 4.1 Tab 1「笔记」——主列表
+
+```
+┌──────────────────────────────────────────────┐
+│ 笔记                                    [⋯]  │  ← large title，滚动时收成 inline
+│ [全部 618] [置顶 3] [无标签 402] [有图片 87]  │  ← 横向滚动 chip 行，sticky 在顶部
+├──────────────────────────────────────────────┤
+│ ── 置顶 ──────────────────────────────────── │  ← sticky section header
+│ ▌浙商证券 vs 财通证券 2026H1 对比：规模…      │
+│ ▌段永平：真正赚钱的 AI 只有一类 · 2 小时前     │
+├──────────────────────────────────────────────┤
+│ ── 今天 ──────────────────────────────────── │
+│  湖蓝配色方案                     14:32      │
+│  主色 #4A6FA5，辅助 #E8EDF5 · 设计 · 12 段    │
+├──────────────────────────────────────────────┤
+│ ── 昨天 ──────────────────────────────────── │
+│  MCP 协议踩坑记录                 09:15      │
+├──────────────────────────────────────────────┤
+│ ── 2026-12-11 ────────────────────────────── │  ← 更早的组显示日期，不显示时间
+│  ...                                         │
+│                                              │
+│         —— 已经到底了 · 共 618 篇 ——          │  ← 明确终止，不是无限滚动
+└──────────────────────────────────────────────┘
+```
+
+**分组规则**（`updated` 字段在客户端分组，14 位本地时间字符串字典序即时间序 ✅）
+
+| 组 | 范围 | 行内右侧显示 |
+|---|---|---|
+| 置顶 | `custom-pin="1"` ✅ | 时间 |
+| 今天 | 当日 00:00 起 | `HH:mm` |
+| 昨天 | 前一日 | `HH:mm` |
+| 本周 | 2–6 天前 | 星期几 |
+| 更早 | 7 天前以上 | `yyyy-MM-dd` |
+
+置顶组**始终排最前**，即使内容很旧；置顶组内部按 `updated` 倒序。
+
+**为什么日期分组比搜索更重要**：长平列表即使有搜索也难导航，因为搜索要求用户先知道搜什么；分组不需要。分组头 sticky 化，把「无差别长卷」变成「一串地标」。
+
+### 4.2 行规格（可直接写代码的参数）
+
+```swift
+HStack(spacing: 12) {
+  // 可选缩略图：只在 hasImage 时占位，没有就整列不留空
+  if note.hasImage {
+    AsyncImage(...)
+      .frame(width: 44, height: 44)
+      .clipShape(RoundedRectangle(cornerRadius: 8))
+  }
+
+  VStack(alignment: .leading, spacing: 3) {
+    Text(note.title)                       // .body，1 行
+      .lineLimit(1)
+    if !note.preview.isEmpty {
+      Text(note.preview)                   // .caption，1 行，secondary
+        .lineLimit(1)
+    }
+    HStack(spacing: 6) {                   // .caption2，secondary
+      ForEach(note.tags.prefix(2)) { TagChip($0) }   // 最多 2 个，超出显示 +N
+      Text("·")
+      Text("\(note.paragraphCount) 段")
+    }
+  }
+  Spacer(minLength: 4)
+}
+.frame(minHeight: 64)
+.contentShape(Rectangle())   // 整行可点，含 padding
+```
+
+**四条硬规则**
+
+1. **整行是点击目标**，包括 padding。只有标题可点是误触的持续来源。
+2. **行内只能有一个点击目标。** 标签不做成可点 chip——用户得瞄准而不是点。改标签走详情页或滑动。
+3. **缩略图宽高比统一**（`aspectFill` + 固定 44×44），否则左边缘参差，扫读直接失效。
+4. **元信息不能与标题同字号同字重。** 标题 `.body` 默认字重，元信息 `.caption2` + secondary，形成明确主次。
+
+### 4.3 筛选 chip 行
+
+`[全部] [置顶] [无标签] [有图片] [最近 7 天] [标签…]`
+
+- 单选，选中态：accent 填充 + 白字；未选中：次级灰底 + 主文字色。
+- **已生效状态必须常显**：chip 高亮 + 结果数，两者都在列表上方。sheet/菜单关掉后列表如果看起来和未筛选时一样，用户会以为数据丢了。
+- **Tab 1 不做关键词搜索**，筛选和搜索是两个职责，分别落在 Tab 1 和 Tab 3。
+- 「标签…」弹 sheet，列出全库标签 + 篇数（`fetchTagCounts` 已有）。sheet 用 `.presentationDetents([.medium, .large])` 半屏展开 + 原生搜索框——Obsidian 1.16 把菜单/选择器统一改成了半屏 sheet 带搜索，理由是大列表在半屏里比全屏休克式切换更轻。
+
+### 4.4 空状态（三套不同文案，不能复用）
+
+| 场景 | 图标 | 主文案 | 副文案 / 动作 |
+|---|---|---|---|
+| 首次为空（全库 0 篇） | `tray` | 还没有笔记 | 「点右上角 + 建第一篇」 |
+| 筛选为 0 | `line.3.horizontal.decrease.circle` | 没有符合筛选的笔记 | 「清除筛选」按钮 |
+| 搜索为 0 | `magnifyingglass` | 没有匹配「xxx」 | 「清除关键词」按钮 |
+
+「筛选为 0」绝不能复用「首次为空」的文案——那是把用户的操作结果当成事实陈述。
+
+### 4.5 交互
+
+**点击行** → `NoteDetailView`（阅读正文，复用现有 `ReaderWebView`）。
+
+**滑动（`.swipeActions`）**
+
+| 方向 | 动作 |
+|---|---|
+| 右滑（leading，最多 2 个） | 置顶/取消置顶（黄）、标签（紫） |
+| 左滑（trailing，最多 2 个） | 移动（蓝）、删除（红，`role: .destructive`） |
+
+**规则一：滑动永远不能是唯一路径。** 同样的四个动作必须在「⋯」菜单里也有一份——滑动对一部分用户完全不可发现。两条外部佐证：
+- ServiceNow Horizon 设计系统：每侧 1–3 个，超过 3 个折叠成 ellipsis；且要求「每个滑动动作必须有等价的按钮/菜单入口，以适配读屏与行动不便用户」。
+- Monokit 组件库原文：**「A destructive action is held, not tapped. A swipe is already a coarse gesture; pairing it with a single tap to destroy something means a mis-swipe and a mis-tap are one motion apart.」**——误滑和误点是相邻的一个动作，所以删除这个动作要多一道门。
+
+**规则二：删除不做 full-swipe（滑到底直接删）。** 点击红色单元格后还要过一道 `confirmationDialog`。滑动单元格宽度给 72pt 而不是 44pt——手指已经在移动中，瞄准精度比静止点击差。
+
+**长按行** → context menu：重命名 / 移动 / 标签 / 置顶 / 复制 Markdown / 在浏览器打开 / 删除。
+
+> Obsidian 1.16 的更新日志里正好加了同一组：「Added “Rename”, “Move”, and “Delete” quick actions when you press and hold a file or folder in Files on a phone.」——长按出重命名/移动/删除已经是移动端笔记 app 的默认手势词汇。
+
+**下拉刷新** → 重拉第一页，**保留当前筛选与滚动位置**。
+
+**分页**：接近底部 3 行时自动加载下一页 30 条；加载中行内小 spinner；**底部显式终止标记**。
+
+**从详情返回必须保持滚动位置**——这是这套模式里最常被做坏的行为，用 `ScrollViewReader` + 记录首个可见行 id 实现。
+
+### 4.6 Tab 1 导航栏
+
+```
+左：[⋯ 设置]             右：[+] 新建
+```
+
+- `+` 单击 → **弹出菜单**，两项：「新建笔记」→ `NoteEditorView`（sheet）；「快速记录」→ 直接 `appendBlock` 到今日日记（不存在则建），弹 toast「已追加到今日日记」
+- `+` 长按 → 直接进「快速记录」（加速器，不是唯一路径）
+- **不放 FAB。** iOS HIG 没有 FAB，主操作应在 toolbar 或内容区。
+
+**为什么快速记录不能只挂在长按上**：长按是完全不可发现的路径，等于这个功能只对写文档的人存在。Obsidian 1.16 的处理是「Added “Capture” to the + menu to open Quick Capture」——进 `+` 菜单，让长按只做加速。Notion 移动端的 `+` 也是块类型菜单而非直接新建。
+
+---
+
+## 5. 新建 / 编辑 / 管理
+
+> **⚠️ 整节已废弃，代码已删除（2026-12-15）。** 本 App 最终形态是**只读阅读器**，
+> 没有任何写入路径。`SiYuanAPI+Write.swift` 与它服务的编辑器已从仓库移除。
+> 保留本节是为了：如果将来真的要做写入，下面的实测结论能直接用，不用重跑一遍。
+> **每条行为都带实测结果，不是推测。**
+
+### 5.1 新建（`NoteEditorView`，sheet）
+
+字段：标题（必填）/ 笔记本（默认当前 tab 上次用的）/ 上级文档（可选，默认根）/ 标签（可选，逗号分隔）/ 正文（Markdown 源码 `TextEditor`）。
+
+保存流程：
+
+```
+1. existingTitles(notebookId:parentPath:) 查同级已有标题
+2. 重名 → 自动加后缀 "标题 2"，并在保存前用行内提示告知用户
+3. createDocument(...) → 拿新 docId
+4. 有标签 → setDocumentTags(docId:tags:)
+5. 成功 → 本地插入到列表顶部（不重新拉列表，见 6.2 延迟问题）
+```
+
+**为什么必须自己消歧**：`createDocWithMd` 对同一 path 重复调用**不覆盖，而是静默建出第二篇同名文档** ✅（实测两次返回不同 id，两篇都真实存在）。服务端不会拒绝重名。
+
+**标题里的 `/` 必须替换成全角 `／`** ✅，否则被当成层级分隔符，文档会建到意外的目录下。
+
+### 5.2 编辑（v1：Markdown 源码）
+
+进入方式：详情页右下「编辑」按钮，或长按行 → 编辑。
+
+```
+1. fetchEditableBody(docId:title:) 读回正文
+   → exportMdContent 带 frontmatter 且自动插入一个等于标题的 H1 ✅
+   → 必须剥掉（stripExportPreamble 已实现），否则每编辑一次多一层标题
+2. TextEditor 编辑 Markdown 源码
+3. 保存 → replaceDocumentBody(docId:markdown:)
+4. 若原有标签 → 重新 setDocumentTags 写回（其实不必，见下）
+```
+
+**⚠️ 实测修正（重要）**：之前判断「整篇替换会丢 ial 属性」是**错的**。实测两轮：
+
+- 文档级 ial **完整保留**。`custom-pin="1"` 和 `tags="设计,研究"` 在 `updateBlock` 之后都还在 ✅
+- 只有**子块级的 ial**（子块的书签、备注、自定义属性）会随旧子块一起消失
+- `blocks.updated` 会更新到替换时刻 ✅（所以列表排序会正常变化）
+
+结论：**v1 不需要在保存后重写标签和置顶状态**，这一步去掉，少一次往返也少一个失败点。UI 上只需提示「正文中的块级书签/备注不会保留」——但这个提示可以放到 v2 的块级编辑里再给。
+
+### 5.3 重命名
+
+`renameDocument(docId:title:)` → **必须本地先行渲染新标题** ✅
+原因：`code==0` 后 SQL 查到的 `content` 有 **2–3 秒**索引延迟。改完立刻重拉列表会看到旧标题回弹。
+
+### 5.4 删除
+
+`deleteDocument(docId:)` → **必须本地立即移除该行** ✅
+原因：`code==0` 后 SQL 仍能查到该文档，**3–4 秒**后才消失。靠重拉列表验证删除=看到它还在。
+删除进思源回收站，不是物理删除，文案可以写成「已移到思源回收站」。
+
+### 5.5 移动
+
+`moveDocuments(fromIds:[toId])` → `toID` 可以是父文档 id 或笔记本 id ✅。
+目标选择器：两级列表（笔记本 → 该笔记本的文档树），复用 `DocTreeStore`。
+
+### 5.6 标签
+
+`setDocumentTags(docId:tags:)` → 写 ial 的 `tags`（逗号分隔），内核自动生成 `blocks.tag = "#a# #b#"` ✅；传空数组 = 清空 ✅。
+
+**这是标签功能唯一的写入途径**——`blocks.tag` 是内核派生列，不能直接写。
+
+### 5.7 置顶
+
+思源没有内置 pin。用 `setBlockAttrs {custom-pin:"1"}` 存文档块属性 ✅，取消时写 `custom-pin:""`。
+
+查询：`and d.ial like '%custom-pin="1"%'` ✅（已实测可命中）
+
+---
+
+## 6. 数据层
+
+> **⚠️ 本节已废弃，代码已删除。** `SiYuanAPI+Cards.swift`（卡片流查询）与 `CardModels.swift`
+> 已于 2026-12-15 删除。当前数据层只有 `SiYuanAPI+Tree.swift`（一次 SQL 拿全库文档树）。
+> 下列 SQL 片段本身仍然正确，只是没有调用方了。
+
+### 6.1 列表查询（现有 `SiYuanAPI+Cards.swift` 基本可用，改名即可）
+
+```sql
+select d.id, d.content as title, d.hpath, d.tag, d.updated, d.box,
+  (select substr(group_concat(c.content, ' '), 1, 260)
+   from (select content from blocks
+         where root_id = d.id and type = 'p' and length > 1
+         order by rowid limit 3) c) as preview,
+  (select count(*) from blocks where root_id = d.id and type = 'p') as pcount,
+  (select count(*) from assets where root_id = d.id) as imgcount
+from blocks d
+where d.type = 'd'
+order by d.updated desc, d.id desc
+limit 30 offset 0
+```
+
+**两个必须坚持的点**
+
+1. **`order by rowid`，绝不能用 `sort`。** 实测同一文档下所有段落块 `sort` 全是 `10`、所有标题块全是 `5`（内核只给容器维护 sort），按 sort 排序得到任意顺序，摘要会张冠李戴。`rowid` 是 SQLite 隐式主键，与块物理顺序一致 ✅。
+2. **先 `limit 3` 再 `group_concat`**，否则把整篇拼起来再截断，白传一堆数据。
+
+### 6.2 筛选片段
+
+| 筛选 | 条件 |
+|---|---|
+| 置顶 | `and d.ial like '%custom-pin="1"%'` ✅ |
+| 无标签 | `and (d.tag is null or d.tag = '')` |
+| 有图片 | `and exists (select 1 from assets where assets.root_id = d.id)` ✅（`assets` 有 `root_id` 列，不必 join blocks） |
+| 标签 | `and d.tag like '%#工作#%'` — 两侧带 `#`，避免 `#工作#` 命中 `#工作台#` |
+| 最近 N 天 | `and d.updated >= '20261207000000'` — 14 位字符串字典序即时间序 |
+| 关键词 | `and (d.content like '%kw%' or exists (select 1 from blocks b where b.root_id=d.id and b.content like '%kw%'))` ✅ |
+
+关键词搜索走 SQL LIKE 而不是 `/api/search/fullTextSearchBlock`：前者匹配标题+正文且结果可直接拼进列表，后者返回块而不返回文档、还要二次归并。Tab 3 的全文搜索仍然用 fullTextSearchBlock，两者是不同需求。
+
+### 6.3 分页与计数
+
+- `limit 30 offset N`，`count(*)` 单独查一次用于「还有没有下一页」和底部总数。
+- **不用 `/api/block/getRecentUpdatedBlocks`**：内部把返回条数硬编码成 16，无法分页，长列表会静默截断。
+
+---
+
+## 7. 文件规划
+
+> **⚠️ 本节整节已废弃。** 这里规划的「Cards→Notes 改名」已经不需要了——
+> 那些文件直接删了。当前实际文件结构见 §12.5。
+
+### 7.1 改名（卡片 → 笔记）——已废弃
+
+Cards 这个命名随卡片流一起废掉，避免后来者误以为要重建卡片 UI。
+
+| 现文件 | 改为 |
+|---|---|
+| `Model/CardModels.swift` | `Model/NoteModels.swift`，`Card`→`NoteItem`，`CardFilter`→`NoteFilter` |
+| `Net/SiYuanAPI+Cards.swift` | `Net/SiYuanAPI+Notes.swift`，`fetchCards`→`fetchNotes`，`countCards`→`countNotes`，`fetchCard`→`fetchNote` |
+| `cardListSQL` | `noteListSQL` |
+
+`NewNoteDraft`、`SiYuanTime`、`RelativeTime` 保留，名字本来就对。
+
+### 7.2 新增
+
+| 文件 | 职责 |
+|---|---|
+| `Model/NoteFeedState.swift` | 列表状态：分页、筛选、搜索、分组、局部增删改（含乐观更新） |
+| `Views/NoteListView.swift` | Tab 1 主列表 + chip 行 + 分组 + 空状态 |
+| `Views/NoteRowView.swift` | 单行（4.2 规格） |
+| `Views/NoteDetailView.swift` | 详情：`ReaderWebView` + 底部操作栏 + 「⋯」菜单 |
+| `Views/NoteEditorView.swift` | 新建/编辑（Markdown 源码），含重名消歧提示 |
+| `Views/TagPickerSheet.swift` | 标签多选（全库标签 + 搜索 + 新建） |
+| `Views/MoveTargetSheet.swift` | 移动目标选择（笔记本 → 文档树） |
+
+### 7.3 改造
+
+| 文件 | 改动 |
+|---|---|
+| `Views/MainView.swift` | `TabView` 从 2 tab → 3 tab，Tab 1 插入 `NoteListView` |
+| `Model/AppState.swift` | 加 `noteFeed: NoteFeedState`，加写操作的统一错误处理 |
+| `Views/ReaderView.swift` | 抽出正文渲染部分供 `NoteDetailView` 复用（`ReaderWebView` 已可复用，主要是把工具栏动作抽成参数） |
+| `README.md` | 删掉「不存在任何写入路径」整节，改成写入接口清单 + 副作用说明 |
+| `Views/SettingsView.swift` | 「只读客户端」文案改掉 |
+
+**代码量预估**：新增约 900–1100 行，改造约 150 行，改名涉及 3 个文件。
+
+---
+
+## 8. 视觉基调
+
+Bear 值得抄的一句话：**「正文即界面」**——阅读页把 chrome 压到最低，正文本身就是设计。我们已有 `ReaderWebView`，方向不变。
+
+> **⚠️ 本节已被第 12 节取代。** 原方案「只用系统语义色」在实测微信读书配色后被推翻：
+> 系统语义灰 `#F2F2F7` 偏紫，和「书卷气」要的中性冷灰差得能看出来。
+> 现在 `Theme/Palette` 是一套自定义 token（仍用 `UIColor { traits in }` 动态构造，深色模式无损）。
+
+配色：见第 12.2 节的实测色表。
+
+## 9. 落地顺序
+
+> **⚠️ 本节已废弃。** 下表是「笔记列表 + 可写编辑器」方案的施工顺序，**一步也没执行**，
+> 该方案被 §12 推翻。实际采用的书架方案落地顺序见 §12.6。
+> 这里保留原表只为说明：当初设想的十个步骤里，第 5–8 步全部是写操作，而最终一个都没做——
+> 这就是「只读」定位的价值，它一次性干掉了近一半工作量。
+
+| # | 内容 | 验证点 |
+|---|---|---|
+| 1 | 改名 Cards→Notes，加 `NoteFilter.pinned` | 能编译，SQL 仍返回数据 |
+| 2 | `NoteFeedState`：分页 + 筛选 + 分组 + 局部更新 | 无 UI 也应可单测分组逻辑 |
+| 3 | `NoteListView` + `NoteRowView`（只读列表）；搜索独立成 tab（原 Tab 3 改造） | 618 篇能翻到底，滚动不跳；两个搜索入口不存在 |
+| 4 | `NoteDetailView`（复用 ReaderWebView）+ 滑动/菜单接只读动作 | 点击/返回位置保持 |
+| 5 | `NoteEditorView` 新建 + 重名消歧 | 建出文档标题正确、不重名 |
+| 6 | Markdown 源码编辑 + 保存 | 保存后正文对、标题不变、**标签和置顶还在** |
+| 7 | 重命名 / 删除 / 移动 / 标签 / 置顶 | 各自验证延迟期的本地乐观更新 |
+| 8 | 快速记录（长按 + → appendBlock 到今日日记） | 不碰既有块 |
+| 9 | 空状态三套 + 到底标记 + 停止加载 | 筛选为 0 的文案与首次为空不同 |
+| 10 | README / SettingsView 文案 | 与实际能力一致 |
+
+---
+
+## 10. 待定 / 需要你拍板
+
+1. ~~**Tab 2「笔记本」是否保留？**~~ **已解决（第 12 节）**：不保留独立的「笔记本」tab。
+   Tab 2 变成了「我」（统计 / 服务器 / 设置），笔记本的层级浏览由 `ShelfView` 的 chip 筛选 +
+   `BookDetailView` → `ChapterListView` 承担，且比 tab 更深但路径更短（选笔记本→选书→目录，共 3 次点击）。
+2. **置顶是否要做？** 需要写 `custom-pin` 块属性，会给用户数据加一个思源本身不认识的属性（思源忽略未知属性，无害）。如果不想动用户数据，v1 可以先只做「最近 7 天」。
+3. **快速记录的目标文档**：固定「今日日记」（`/daily note/2026/12/2026-12-14`）还是让用户选一次默认文档？前者更符合闪念捕获，后者更可控。
+4. **编辑器是否要实时预览？** v1 我建议**不要**——`TextEditor` 纯源码，键盘上方一条 Markdown 快捷栏（标题/加粗/列表/引用/待办）就够。实时预览会让 sheet 里的布局在键盘弹出后严重受限。
+
+   补充证据：Apple 备忘录在 iOS 26 才刚加 Markdown 导入/导出，而且**明确不支持在 app 内书写 Markdown 语法**、也不给 Markdown 渲染样式。Bear 是「混合编辑器」——能看到语法符号，同时看到格式变化。两条路都成立，但都不需要「双栏预览」。**双栏预览是 iPad/桌面形态，不是手机形态。**
+
+5. **最低系统版本要不要从 iOS 15 提到 iOS 17？** 这一条是本轮调研逼出来的新问题。
+
+   Liquid Glass 的那批 API（`Tab(role: .search)`、`.tabBarMinimizeBehavior`、`.searchToolbarBehavior`、`.buttonStyle(.glass)`、`ToolbarSpacer`、`.glassEffect`、`.navigationTransition(.zoom)`）全部要求 **iOS 26.0+**。当前 `project.yml` 写的是 `deploymentTarget: iOS 15.0`，等于每一处都要 `if #available(iOS 26, *)` 分叉，代码量翻倍、测试面翻倍。
+
+   三个选项：
+   - **A（推荐）：提到 iOS 17.** 这是自己的客户端，不是要上架的产品。iOS 17 拿到 `NavigationStack`、`.scrollTargetBehavior`、`.symbolEffect`，代码只写一套；iOS 26 的 Liquid Glass 用 `if #available` 局部增强（tab bar / 工具栏），不增强也不难看。
+   - B：维持 iOS 15，完全不用 iOS 26 API。代价是用不上 `.tabBarMinimizeBehavior`（滚动时收起 tab bar，正文多出一整行），也拿不到 `Tab(role: .search)` 的原生搜索 tab。
+   - C：直接提到 iOS 26。代码最干净，但设备要求最苛刻。
+
+   > **最终决定：走 B（维持 iOS 15）。** 理由是 §11.2 列的那些 Liquid Glass API
+   > 全部只影响观感，不影响任何功能；而 iOS 15 能覆盖的设备多得多。本项目已经用
+   > 自定义 `Palette` + 自绘搜索框 + 自绘 tab 样式拉齐了视觉，不用系统新 API 也不难看。
+
+---
+
+## 11. 第二轮调研带来的修正
+
+这一轮去看「更现代化的移动端笔记软件现在在做什么」，结论不是推翻原稿，而是**修掉 7 个具体决定**。改了的条目已在正文里直接改，这里是索引与依据。
+
+### 11.1 已采纳的修正
+
+| # | 原稿 | 改为 | 依据 |
+|---|---|---|---|
+| 1 | Tab 1 顶部灰搜索框 + Tab 3 全文搜索 | **Tab 1 不做搜索**，搜索全部归 Tab 3，iOS 26 用 `Tab(role: .search)` | 两个入口做同一件事；iOS 26 备忘录把搜索移到底部省掉两步操作 |
+| 2 | 快速记录只挂长按 `+` | **进 `+` 菜单**（新建笔记 / 快速记录），长按只做加速器 | 长按不可发现；Obsidian 1.16 把 Capture 放进了 `+` 菜单 |
+| 3 | 滑动删除一步到底 | 点红色单元格后**再过一道 confirmationDialog**，单元格宽 72pt | 误滑和误点是相邻动作；ServiceNow/Monokit 都要求每侧 ≤3 且有等价菜单入口 |
+| 4 | 标签 sheet 全屏 | 半屏 `.presentationDetents([.medium, .large])` + 原生搜索 | Obsidian 1.16 把菜单/选择器统一改成半屏 sheet 带搜索 |
+| 5 | （未写） | 长按行的菜单明确颁「重命名/移动/删除」 | Obsidian 1.16 新增的正是这三个 |
+| 6 | 编辑器快捷键栏（未定形） | **上下文按钮**：光标在列表/表格/代码块里时工具条换一组按钮 | iOS 26 备忘录 adaptive toolbar 同做法 |
+| 7 | （未写） | 详情页用 `matchedTransitionSource` + `.navigationTransition(.zoom)` 做缩放转场 | iOS 26 原生能力，零成本拿到「从行长成页面」 |
+
+### 11.2 iOS 26 可直接用的 API（全部来自 WWDC25 session 323）
+
+```swift
+// tab bar 滚动时收起（正文多出一整行）
+TabView { … }.tabBarMinimizeBehavior(.onScrollDown)
+
+// 搜索 tab（渲染成 tab bar 末端的独立按钮，点开才展开输入框）
+Tab(role: .search) { NavigationStack { SearchTabContent() } }
+
+// 底部栏：筛选 + 弹性间距 + 系统搜索 + 新建
+ToolbarItem(placement: .bottomBar) { FilterPicker() }
+ToolbarSpacer(.flexible, placement: .bottomBar)
+DefaultToolbarItem(kind: .search, placement: .bottomBar)
+ToolbarSpacer(.fixed, placement: .bottomBar)
+ToolbarItem(placement: .bottomBar) { NewMessageButton() }
+
+// 搜索框最小化成图标，不占一整行
+.searchable(text: $searchText).searchToolbarBehavior(.minimize)
+
+// 胶囊按钮 / 玻璃按钮
+.buttonBorderShape(.capsule)
+.buttonStyle(.glass) / .buttonStyle(.glassProminent)
+
+// 自定义玻璃（不需要就别用）
+.glassEffect() / .glassEffect(.regular.tint(.green)) / .glassEffect(.regular.interactive())
+
+// 弹性间距把工具栏项分组（同组共享一个玻璃胶囊，不写代码也是默认行为）
+ToolbarSpacer(.fixed)
+
+// 半屏 sheet + 磨砂背景
+.presentationDetents([.height(180), .medium, .large])
+.presentationBackground(.thickMaterial)
+
+// 缩放转场
+.matchedTransitionSource(id: "x", in: namespace)
+.navigationTransition(.zoom(sourceID: "x", in: namespace))
+```
+
+**两条要注意的坑**
+
+1. **工具栏图标不要手写 `Image(systemName:)` 代替 `Label`**。iOS 26 里图标类工具栏项会自动共享玻璃胶囊；文本按钮、`SystemItem.done`/`.close`、`.prominent` 样式按钮各自独立背景。我们的 `+` 和 `⋯` 都是图标，默认就能共享，不要额外包一层。
+2. **`.searchable` 在 iOS 27 上有行为变化**（Apple 开发者论坛 2026-09）：`.navigationBarDrawer(displayMode: .automatic)` 在 iOS 27 上首次进入页面时**搜索框默认隐藏**，要下拉才出现；iOS 26 上可见。不想腻烦就**别依赖导航栏抽屉式搜索**，直接用 `Tab(role: .search)` 或底部搜索栏。
+
+### 11.3 看过但没采纳的
+
+| 做法 | 谁在做 | 为什么不抄 |
+|---|---|---|
+| 卡片流首页 | flomo、Capacities | 已在 2.1 论证：小屏一屏 ≤3 张，抢标题注意力 |
+| 双向链接/图谱 | Obsidian、Lionote、Roam | 思源本身有，但这是**阅读与写作之后**的需求，不是首页导航需求 |
+| 块级编辑器（`/` 命令） | Notion、思源自身 | 手机端 `/` 输入比点工具栏慢；Notion 自己在移动端就是用「键盘上方工具条 + `+` 块菜单」**取代**了桌面端的 `/` |
+| AI 摘要 / 语义搜索 | Evernote、Craft、Summit | 需要 embedding 索引与网络，与我们「直连本地内核、零中间层」的定位冲突；且思源内核侧已经有向量能力，不在客户端做 |
+| 语音转写 | Apple 备忘录、Obsidian 1.16（Android）、Lionote | 客户端做不了端上全局转写（需 SFSpeechRecognizer + 权限链），v2 再说 |
+| Apple Watch / 小组件 / CarPlay | Apple 备忘录、Obsidian、Bear | 都是捕获入口，不是 v1 范围 |
+
+### 11.4 一个值得记住的行业共识（捕获 / 归档分离）
+
+多做调研后反复出现同一条原则，值得写进设计约束：
+
+> **捕获和归档是两个不同的活。捕获花几秒、几乎不需要注意力；归档需要判断（哪个项目？是任务还是笔记？谁能看？）。强行同时做，结果只有两种：人不捕获了，因为太麻烦；或者乱归档，因为赶时间。**
+> —— Kevin Horek
+
+对应到本设计的两条硬约束：
+
+1. **长按 `+` / 「快速记录」必须跳过所有选择**（不选笔记本、不填标题、不加标签）——它就是「捕获」，不归档。
+2. **新建笔记表单不应该是全屏深路径。** Obsidian 1.16 在这个点上走得更远：Quick Capture 在 iPhone 上可以用 **on-device 生成短标题**（需 Apple Intelligence，默认开启、可按位置关闭）——不逼用户当场想标题。我们 v1 简单用「未命名笔记 + 时间」，但**表单不能因为想逼标题而拦住保存**。
+
+---
+
+## 12. 第三轮：书架即封面（已落地）
+
+### 12.1 结构与依据
+
+首页改成「微信读书式」：搜索框 → 笔记本筛选 chip → 横滑统计卡 → 按笔记本分组的 3 列封面网格 → 散篇入口。
+
+与旧方案（列表）的关键取舍：
+
+| 取舍 | 决定 | 依据 |
+|---|---|---|
+| 列表 vs 封面网格 | **封面网格** | 全库顶层文档只有 **28 篇**，3 列 × 10 行 = 一屏半，正好是「书架」的规模；617 篇是**叶子**文档，不在首页出现 |
+| 笔记本各做分组 vs chip 筛选 | **chip 筛选，下面永远只有一块网格** | `实践` 笔记本 246 篇，分组后是 82 行超长网格，滚动体验崩溃 |
+| 散篇是否进网格 | **不进**，汇总成 `散篇 N 篇` 入口 | 无子文档的顶层文档封面化没有信息量（它没有「章节」） |
+| Tab 结构 | **2 tab：书架 / 我** | 参考图证明「只留一个搜索入口 + 不占 tab」同样自洽；tab bar 每格从 130pt 变 195pt |
+
+### 12.2 色板（从参考图逐像素采样，非估算）
+
+采样方法：PIL 直接读原图（924×2000px），换算比 `924/390 = 2.369 px/pt`。
+
+| token | Light | Dark | 说明 |
+|---|---|---|---|
+| `canvas` | `#F3F4F6` | `#1B1C1E` | **不是白色**。比系统 `#F2F2F7` 更冷、紫色更少。换成这个色是整套观感提升最大的单一改动 |
+| `surface` | `#FFFFFF` | `#242528` | 卡片/chip 底 |
+| `surfaceMuted` | `#ECEDF1` | `#2C2D31` | 搜索框底 |
+| `controlFill` | `#EAEBED` | `#2C2D31` | 通栏按钮底 |
+| `hairline` | `#EFEFEF` | `#2E2F32` | 1/3pt 分隔线 |
+| `textPrimary` | `#111214` | `#E8E9EB` | |
+| `textSecondary` | `#6F7072` | `#8E8F93` | |
+| `textTertiary` | `#A0A1A4` | `#63646A` | |
+| `accent` | `#3E8EF7` | `#4C93F8` | 采样最饱和像素 `#438EFF` |
+| `tabBar` | `#FAFAFA` | `#17181A` | 无毛玻璃 |
+
+三条比色值更重要的规则：
+
+1. **全页零阴影、零边框。** chip 无描边，卡片无 shadow。层次**完全靠填充色对比**（白卡压灰底）。
+2. **圆角只有三档**：卡片 12 / 按钮 8 / 搜索框与 chip = 全圆角胶囊。没有第四种。
+3. **暗色下 `surface` 必须比 `canvas` 亮**，保持「卡片浮起」。反过来会让界面像一块凹陷的黑色面板。
+
+### 12.3 尺寸（实测，恰好整除屏宽）
+
+```
+21.5 + 103 + 19 + 103 + 19 + 103 + 21.5 = 390  ✓
+```
+
+- 封面 **103 × 151pt**（比例 1:1.466 ≈ 2:3），列间距 19、行间距 16
+- 统计卡 **142 × 109pt**，圆角 12，内边距 14，卡间距 15
+- 搜索框高 **36pt**，chips 高 34、间距 10
+- 通栏按钮高 44、圆角 8
+- 封面可用宽 `103 − 2×10 = 83` → 两汉字最大 **38pt** → 版式 **36pt serif + 字距 4**（44pt 会溢出）
+
+### 12.4 需要解释的实现细节
+
+| 位置 | 做法 | 理由 |
+|---|---|---|
+| `Theme.swift` `CoverPalette.index(for:)` | **FNV-1a 手写哈希** | 不能用 `String.hashValue`：Swift 哈希带每进程随机 seed，重启后同一本书会换色 |
+| `ShelfModels.swift` `buildTree` | 用 **`path` 连边**，不是 `parent_id` | 思源文档的 `parent_id` 恒为空串（实测 `count(*) where type='d' and parent_id != ''` = 0） |
+| `ChapterListView` 缩进 | **只对前 2 层缩进**（4/20/36/44 封顶），第 3 层起用左侧 2pt 竖线 | 库最深 5 层，每层 16pt 缩进会吃掉 80pt 屏宽，标题只剩不到 100pt |
+| `BarAppearance.apply()` | 强制 tab bar / nav bar 不透明 | 这套画布是纯色，系统默认毛玻璃会透上来变脏色 |
+| `webassets/app.css` | `--bg: #1b1c1e`（暗）与原生 canvas **完全同色** | 进出阅读页不跳色。衔接感靠「一模一样」而不是「几乎一样」 |
+| `ReadingProgress` | 只写 `UserDefaults`，存 `lastOpened` / `dailySeconds` / `monthlyDocs` | 纯本地，打开「我」页零请求、永远瞬时 |
+| `ReaderView` 计时 | `@State sessionStart` + `onAppear`/`onDisappear` 算差值 | 不用 Timer 累加：App 被杀时 Timer 会漏记，而差值是幂等的 |
+
+**没有照抄参考图的一处**：统计卡显示「37 篇」而不是「小于 1 分钟」。阅读时长在小样本下会长期停在「小于 1 分钟」，这个数字不提供任何信息；篇数至少反映「本月动过多少东西」。
+
+### 12.5 文件规划（已落地）
+
+```
+SiYuanReader/
+├─ Theme/
+│  ├─ Theme.swift        Palette / Metric / Typo / CoverPalette / BarAppearance
+│  └─ Components.swift   ShelfSearchField / FilterChip / StatCard / MiniBars /
+│                        WeekDots / WideButton / SectionHeader / BookCover / BookCell
+├─ Model/
+│  ├─ ShelfModels.swift  ShelfNode / ShelfRow / Book / ShelfSection / ShelfStore
+│  └─ ReadingProgress.swift
+├─ Net/
+│  └─ SiYuanAPI+Tree.swift   fetchDocTree（走 /api/query/sql readonly）
+└─ Views/
+   ├─ ShelfView.swift        书架首页
+   ├─ BookDetailView.swift   扉页（封面 + 继续阅读 + 目录预览）
+   ├─ ChapterListView.swift  章节目录 + LooseDocsView
+   └─ MainView.swift         2 tab + MeView
+```
+
+**本次删掉的**：`DocListView.swift`（224 行，逐层 `listDocsByPath` 的老实现）、`DocNode`、`DocFileEntry`、`SiYuanAPI.listDocs`。理由：新树一次 SQL 拿全量，旧实现展开三层要三个来回；两个实现并存只会让后来的人选错。
+
+---
+
+## 13. 已删除的写能力（存档，供将来参考）
+
+2026-12-15 删除了三个文件共 601 行：
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `Net/SiYuanAPI+Write.swift` | 258 | 新建/编辑/重命名/打标签/删除/移动/追加块 |
+| `Net/SiYuanAPI+Cards.swift` | 196 | 卡片流分页查询 + 标签/筛选/笔记本计数 |
+| `Model/CardModels.swift` | 147 | `Card` / `CardFilter` / `SiYuanTime` / `RelativeTime` / `NewNoteDraft` |
+
+**为什么删**：它们服务的是「笔记列表 + 可写编辑器」方案，该方案被 §12 的书架方案取代，
+三个文件没有任何 View 引用（逐符号 grep 确认），却已编译进产物。
+而 README 声明「不存在任何写入路径」——代码在打脸文档。两个不能同时留着，留文档。
+
+**删除前必须保留的部分：下面是它们在真实内核 3.6.1 上逐条实测出的行为。
+这些结论没法从接口文档看出来，但每一条都直接决定 UI 是否写对。将来若要加写入，先读这节。**
+
+### 13.1 新建文档 `createDocWithMd`
+
+- 返回的 `data` 就是新文档 id。
+- **同一 path 重复调用不会覆盖，而是静默建出第二篇同名文档**（id 不同）。所以调用方必须在保存前
+  查一遍同级已有标题做消歧，不能指望服务端去重。
+- `path` 里的 `/` 是层级分隔符，**标题中真的斜杠必须替换成全角 `／`(U+FF0F)**，否则会被当成多级路径。
+  这个替换会改变标题文本，所以只对斜杠做，不能顺手做其他清洗。
+- 上级路径从 `blocks.hpath` 取（`select hpath from blocks where id = ? and type = 'd'`），
+  不要在客户端逐层拼接。
+- 重复标题消歧时 `hpath like 'prefix%'` 的 **`_` 必须是通配符转义**：思源文档路径带时间戳下划线，
+  不转义会把 `/_ab` 误当成 `/_a` 的子级，消歧直接失效。配合 `escape '\'` 使用。
+
+### 13.2 编辑正文 `updateBlock`
+
+- 传**文档 id** 可以把文档下所有子块替换成新内容，**文档标题（`content`）不受影响**，
+  文档级 ial（标签、自定义属性）保留。
+- 内部是先删旧子块再插新块，所以**块 id 全部会变**——任何缓存了块 id 的地方都要失效。
+- **会丢掉块级 ial 属性**（自定义属性、书签、备注）。要保留必须改用逐块 update。
+
+### 13.3 重命名 / 删除 的索引延迟（最容易写错的一处）
+
+| 操作 | `code == 0` 后 SQL 可见所需时间 | UI 后果 |
+|---|---|---|
+| `renameDocByID` | **2–3 秒** | 改完立刻重拉列表会看到**旧标题回弹**。必须先用本地新标题立即渲染 |
+| `removeDocByID` | **3–4 秒** | 删完立刻重拉列表**还能看到它**。必须立刻从本地列表移除，不能靠重拉验证成功 |
+
+两条都是「乐观更新不是优化，是正确性要求」。
+
+### 13.4 其他
+
+- `appendBlock`：不动已有块，块 id 保持稳定（与 `updateBlock` 的关键差异）。
+- `moveDocsByID`：`toID` **同时接受父文档 id 和笔记本 id**，内核自己判断。
+- `setBlockAttrs(tags: ["a","b"])`：写 ial 的 `tags`（逗号分隔），内核自动生成
+  `blocks.tag = "#a# #b#"`；传 `tags: ""` 可清空。**标签名里不能再有 `#`**，否则破坏解析。
+- `blocks.tag` 是内核派生列，**不能直接写**，只能通过 ial 的 `tags` 属性。
+- 写接口普遍返回 `{"code":0,"msg":"","data":null}`，用要求 `data` 存在的严格信封解码器
+  会把成功当失败。这个「宽松信封」解码器已随本次删除一并移除（`SiYuanAPI.swift` 里
+  `envelopeIgnoringData` 已删）；若重新加写入，需要一并恢复。
+- `exportMdContent` 带 frontmatter 并**自动插入一个等于文档标题的 H1**。直接回填编辑器会让用户看到
+  凭空多出的标题，保存时又写回去，每编辑一次多一层。要剥掉 frontmatter 与首个 H1（仅当它等于标题时）。
+
+---
+
+## 附录：本次实测记录（SiYuan 3.6.1）
+
+| 操作 | 结果 |
+|---|---|
+| `createDocWithMd` 同 path 两次 | 建出两篇同名文档，id 不同 ✅ |
+| `appendBlock` | code 0，返回新块 id ✅ |
+| `updateBlock`（id=文档 id） | 子块全替换，文档 title 不变，**文档级 ial 保留** ✅，`updated` 更新 ✅ |
+| `renameDocByID` | code 0，SQL 可见延迟 2–3s ✅ |
+| `removeDocByID` | code 0，SQL 消失延迟 3–4s ✅ |
+| `moveDocsByID` | code 0，`toID` 接受父文档或笔记本 ✅ |
+| `setBlockAttrs tags` | `blocks.tag` → `#a# #b#`，空串可清空 ✅ |
+| `custom-pin` 写入 + `ial like` 查询 | 命中 ✅ |
+| `assets.root_id` | 存在，可直接按文档过滤图片 ✅ |
+| `blocks` 表列 | id/parent_id/root_id/hash/box/path/hpath/name/alias/memo/**tag**/content/fcontent/markdown/length/type/subtype/**ial**/sort/created/updated |
+| `sort` 列 | **叶子块不可靠**（段落全 10、标题全 5），必须用 `rowid` ✅ |
+| `exportMdContent` | 带 frontmatter + 自动插入等于标题的 H1 ✅ |
+| `substr(updated,1,8)` 分组 | 可用，日期聚合正确 ✅ |
+
+所有探针文档已在测试后 `removeDocByID` 清理。
