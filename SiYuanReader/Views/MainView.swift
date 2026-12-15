@@ -110,18 +110,20 @@ struct MeView: View {
         // 现在只留一层 `HStack(alignment: .center)`：`frame(height: 44)`
         // 与其它页的 `TopBar` 同高（切 tab 时内容不会跳），两个元素
         // 因 `.center` 对齐而天然共用一条中轴。
-        HStack(alignment: .center, spacing: 8) {
-          Text("我")
-            .font(.system(size: 34, weight: .bold))
-            .foregroundColor(Palette.textPrimary)
-          Spacer(minLength: 0)
-          themeMenu
+        TopBarArea {
+          HStack(alignment: .center, spacing: 8) {
+            Text("我")
+              .font(.system(size: 34, weight: .bold))
+              .foregroundColor(Palette.textPrimary)
+            Spacer(minLength: 0)
+            themeMenu
+          }
+          // 右侧少让 10pt：文字按字形对齐左边距，40pt 的图标框有内白，
+          // 同用 20pt 会让图标看上去往里缩。
+          .padding(.leading, Metric.sideMargin)
+          .padding(.trailing, Metric.sideMargin - 10)
+          .frame(height: 44)
         }
-        // 右侧少让 10pt：文字按字形对齐左边距，40pt 的图标框有内白，
-        // 同用 20pt 会让图标看上去往里缩。
-        .padding(.leading, Metric.sideMargin)
-        .padding(.trailing, Metric.sideMargin - 10)
-        .frame(height: 44)
 
         ScrollView {
           VStack(spacing: 0) {

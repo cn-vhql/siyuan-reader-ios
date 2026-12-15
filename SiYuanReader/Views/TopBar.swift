@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -110,11 +111,25 @@ struct TopBar<Trailing: View>: View {
 /// 拆出这一层是为了书架页：它的顶行是搜索框而不是标题栏，
 /// 但需要的「铺底色 + 发丝线」与 `TopBar` 完全一样。
 ///
-/// **它不补任何顶部留白**——理由见 `TopBar` 的类型注释：
-/// 系统安全区已经把内容让到状态栏下面了，再补就是双倍。
+/// **自己不预设任何顶部留白**（系统给多少就用多少），但会**量一次**：
+/// 把栏的实际顶边与 `WindowSafeArea.topInset`（屏幕级的真值）对齐。
+///
+/// 为什么不再盲目相信系统给的安全区：iPhone 17 / iOS 27 模拟器上系统会把
+/// 内容让到状态栏下面（62pt），什么都不用补；但真机上（怀疑 iOS 15 的
+/// `NavigationView`）会把子页的 top safe area 报成 0，于是上一版把补差删掉之后
+/// 标题栏又顶进了状态栏。两种行为都是真实存在的，所以改成「闭环对位」：
+///
+/// - 系统已让位 → 差额为 0 → 一像素都不补（和上一版等价）；
+/// - 系统没让位 → 差额 = 状态栏高 → 补到正好压在状态栏下面。
+///
+/// 公式里减掉已经补上的 `topPad`，所以它是个不动点而不是正反馈：
+/// 补完之后再量，`minY` 已经等于目标值，差额归零，不会越补越多。
+/// 下限夹在 0（绝不把内容往回拉），上限夹在状态栏高。
 struct TopBarArea<Content: View>: View {
   let showsHairline: Bool
   let content: () -> Content
+
+  @State private var topPad: CGFloat = 0
 
   init(showsHairline: Bool = false, @ViewBuilder content: @escaping () -> Content) {
     self.showsHairline = showsHairline
@@ -134,6 +149,43 @@ struct TopBarArea<Content: View>: View {
             .frame(height: Metric.hairlineWidth)
         }
       }
+      // 量的是「不带 padding 的那一层」，所以 `minY` 永远是「系统让出的位置 + topPad」。
+      .background(TopAlignProbe(topPad: $topPad))
+      .padding(.top, topPad)
+  }
+}
+
+/// `TopBarArea` 的对位探针：读栏顶边的全局 `minY`，把 `topPad` 收敛到
+/// 「内容顶边 = 屏幕顶部安全区下沿」。
+private struct TopAlignProbe: View {
+  @Binding var topPad: CGFloat
+  @State private var lastMinY: CGFloat?
+
+  var body: some View {
+    GeometryReader { geo in
+      Color.clear
+        .onAppear { sync(geo.frame(in: .global).minY) }
+        .onChange(of: geo.frame(in: .global).minY) { newMinY in sync(newMinY) }
+    }
+    // 状态栏高度会变（来电横幅、录屏指示条、转屏）。
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didChangeStatusBarFrameNotification)) { _ in
+      if let minY = lastMinY { sync(minY) }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+      // 转屏后布局还没落定，晚一拍再量。
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        if let minY = lastMinY { sync(minY) }
+      }
+    }
+  }
+
+  private func sync(_ minY: CGFloat) {
+    lastMinY = minY
+    let target = WindowSafeArea.topInset
+    guard target > 0 else { return }
+    let needed = topPad + (target - minY)
+    let clamped = Swift.min(Swift.max(needed, 0), target)
+    if abs(clamped - topPad) > 0.5 { topPad = clamped }
   }
 }
 

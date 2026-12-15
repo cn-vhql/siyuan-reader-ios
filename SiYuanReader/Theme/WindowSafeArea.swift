@@ -16,8 +16,9 @@ enum WindowSafeArea {
 
   /// 屏幕顶部的安全区（状态栏 / 刘海）：竖屏 44～59，横屏 0。
   ///
-  /// 在这里它扮演的是「真值」：`ShelfView` 拿它和内容**实际**的顶边位置相减，
-  /// 只补差额（见 `ShelfView.body` 的注释、`docs/DESIGN.md` §12.11）。
+  /// 在这里它扮演的是「真值」：`TopBarArea` 的 `TopAlignProbe` 拿它和栏顶边
+  /// 的全局 `minY` 相减，把内容收敛到状态栏下沿（见 `TopBar.swift`、
+  /// `docs/DESIGN.md` §12.12）。
   ///
   /// 为什么需要这个真值：iOS 15 的 `NavigationView` 在 `.navigationBarHidden(true)`
   /// 且被 `ZStack` 包着做 tab 切换之后，会把子视图的 top safe area 报成 0，
@@ -26,7 +27,8 @@ enum WindowSafeArea {
   ///
   /// **不要**再拿它去「硬补一个常量」——那需要同时把顶层 `ignoresSafeArea` 掉，
   /// 而那条忽略会顺着 `NavigationView` 的内容容器上传，把整个导航栈的导航栏
-  /// 都顶到状态栏底下（§12.11 的第二个症状）。
+  /// 都顶到状态栏底下（§12.11 的第二个症状）。闭环对位的差额永远 ≥ 0 且不动点，
+  /// 不会出现「系统已让位还再补一遍」的双倍。
   static var topInset: CGFloat {
     window?.safeAreaInsets.top ?? 0
   }

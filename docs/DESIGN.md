@@ -954,6 +954,24 @@ let bottomDeficit = Metric.tabBarHeight                               // 一级�
 
 > 教训：**先量，再改**。这次连错两版都是因为拿「应该怎样」推「实际怎样」——如果第一版就先在模拟器里打一行数字出来，这个 bug 根本不会存在。iOS 15 那个「导航栏被摆到 y = 0」的旧结论在 iPhone 17 / iOS 27 上也不复现，它只对当时那台设备成立。
 
+#### 顶部对位改成闭环（第三次修正，2026-12-16 凌晨）
+
+删掉补差的那版真机反馈**还是位置异常**。模拟器上（iPhone 17 / iOS 27）已经量到是对的（扉页返回按钮 y = 62、状态栏高 62），所以差异只可能来自系统是否给子页让出 top safe area：iOS 15 的 `NavigationView` 有过「子页 top safe area 报 0」的记录，两边都是真实行为，**不能再赌系统一定对**。
+
+现在的做法是闭环而不是拍板：`TopBarArea` 挂一个 `TopAlignProbe`（`.background(GeometryReader)`，**量的是不带 padding 的内容层**，所以读到的 `minY` = 系统让出的位置 + 已补的 `topPad`），把它收敛到 `WindowSafeArea.topInset`：
+
+```swift
+let needed = topPad + (target - minY)      // target = WindowSafeArea.topInset
+let clamped = min(max(needed, 0), target)  // 下限 0：绝不往回拉；上限：状态栏高
+```
+
+减掉 `topPad` 是为了让它成为**不动点**而不是正反馈：补完之后 `minY` 已经等于 `target`，差额归零，不会越补越多。
+
+- 系统已让位（模拟器 / iOS 17+）：`target - minY = 0`，`topPad` 保持 0，和上一版完全等价；
+- 系统没让位（疑似用户的 iOS 15 真机）：`topPad = target`，栏顶正好压在状态栏下沿。
+
+同时监听 `UIApplication.didChangeStatusBarFrameNotification` 与 `UIDevice.orientationDidChangeNotification`（延 0.4s）重算，处理状态栏高度变化与转屏（`topInset` 横屏为 0，此时不下手）。「我」页的头部也改走 `TopBarArea`，六页同一套对位。
+
 #### 「我」页的大标题与主题按钮要对齐
 
 原先是「`TopBar` 只放主题按钮（标题参数传空）+ 大标题作为内容随 `ScrollView` 滚」。两者归**两层布局**管，于是基线不在一条线上：大标题 34pt 粗体、按钮是 17pt 图标装在 44pt 方框里，两边的「行高中心」差好几像素，看上去一个偏高一个偏低。
