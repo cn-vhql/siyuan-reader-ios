@@ -309,8 +309,17 @@ private struct VolumeCover: View {
 
   var body: some View {
     ZStack {
+      // 底纹挂在**背景的 overlay** 上，**不能直接放进 ZStack**。
+      //
+      // `decorativeMarks` 里的圆是固定 120×120pt，而封面在 3 列网格里只有
+      // 约 98.3pt 宽（390 − 2×21.5 − 2×19 = 309，309/3 ≈ 103，推荐区内更窄）。
+      // 放进 ZStack 会被当成一个真实子视图参与布局：ZStack 的宽度取子视图最大值，
+      // 于是封面被撑到 112pt 以上，压住相邻格子、整排宽窄不一。
+      // 实测：只有 watermark 版式（返回 EmptyView）尺寸正确，其余 4 种全部溢出。
+      //
+      // overlay 只参与绘制不参与测量，圆照旧出血到边缘，格子尺寸回到列宽。
       background
-      decorativeMarks
+        .overlay(decorativeMarks)
       content
       // 书脊与厚度放在最上层：它们是「这是一本书」的唯一硬信号，
       // 必须盖在所有装饰之上，不能被渐变或大字号首字冲淡。

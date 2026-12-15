@@ -37,7 +37,22 @@ enum TabBarController {
     guard let tabBar = findTabBar() else { return }
     // 已经一致就不动，避免打断进行中的转场动画
     guard tabBar.isHidden != hidden else { return }
-    tabBar.isHidden = hidden
+
+    // **推迟到下一帧，并且关掉隐式动画。**
+    //
+    // 改 `isHidden` 会改变 bottom safe area，`TabView` 据此重新布局整棵子树。
+    // 若这件事发生在 push/pop 转场播放中的同一帧，iOS 15 的 `NavigationView`
+    // 会把这次重布局当成“栈变了”，于是刚推入的页面自己弹回去。
+    // 推到下一帧，导航动画已经起步、布局已定，就不会被当成栈变化。
+    //
+    // `performWithoutAnimation` 是因为 `isHidden` 有默认 0.25s 隐式动画，
+    // 那段动画与转场叠加时会看到 tab 栏“滑”下去一半又回来。
+    DispatchQueue.main.async {
+      UIView.performWithoutAnimation {
+        guard tabBar.isHidden != hidden else { return }
+        tabBar.isHidden = hidden
+      }
+    }
   }
 
   /// 从活跃 window 的根控制器往下找 `UITabBarController`。

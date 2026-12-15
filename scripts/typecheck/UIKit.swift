@@ -36,6 +36,14 @@ open class UITabBar: NSObject {
   public var isHidden: Bool = false
 }
 
+/// 仅用于 typecheck：真实 UIKit 里 `UIView` 是 `UIResponder` 子类，
+/// 这里只需要 `performWithoutAnimation` 这个静态入口能被解析。
+open class UIView: NSObject {
+  public static func performWithoutAnimation(_ actionsWithoutAnimation: () -> Void) {
+    actionsWithoutAnimation()
+  }
+}
+
 open class UINavigationBar: NSObject {
   public static func appearance() -> UINavigationBar { UINavigationBar() }
   public var standardAppearance: UINavigationBarAppearance?

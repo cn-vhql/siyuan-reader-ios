@@ -39,7 +39,15 @@ final class ReadingProgress: ObservableObject {
 
   // MARK: - 记录
 
-  /// 打开文档时调用
+  /// 打开文档时调用。
+  ///
+  /// **写盘立即发生，但 `@Published` 的发布延到下一帧。**
+  ///
+  /// 为什么要分离：本方法的典型调用点是 `ReaderView.onAppear`，那一刻
+  /// 系统 push 转场正在播放。观察本对象的 `ShelfView` / `BookDetailView`
+  /// 都在 `background` 上挂了隐藏的 `NavigationLink`；转场中重绘会让
+  /// iOS 15 的 `NavigationView` 重建导航栈，把刚推入的页面弹回去
+  /// （「点进正文闪一下退回扉页」就是这个）。详见 `deferPublish()`。
   func markOpened(docId: String) {
     var map = defaults.dictionary(forKey: Keys.lastOpened) as? [String: TimeInterval] ?? [:]
     map[docId] = Date().timeIntervalSince1970
@@ -63,7 +71,7 @@ final class ReadingProgress: ObservableObject {
       }
       defaults.set(monthly, forKey: Keys.monthlyDocs)
     }
-    refresh()
+    deferPublish()
   }
 
   /// 离开阅读页时调用，累加本次时长
@@ -82,7 +90,25 @@ final class ReadingProgress: ObservableObject {
       map = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
     }
     defaults.set(map, forKey: Keys.dailySeconds)
-    refresh()
+    // 这一条来自 `onDisappear`（出栈转场），同样不能当场发布——
+    // 否则书架在 pop 动画中重绘，表现为「返回到一半列表跳了一下」。
+    deferPublish()
+  }
+
+  /// 把 `refresh()`（即 `@Published` 的发布）推迟到导航转场之后。
+  ///
+  /// 不用 `Task.yield()`：那只能躲开当前帧，而 push/pop 转场要持续约 0.35s
+  /// （约 20 帧）。观察者在这段时间里任何一帧重绘，都可能让 iOS 15 的
+  /// `NavigationView` 重建导航栈、把刚推入的页面弹回去。
+  /// 用 0.4s 覆盖整个转场，代价只是统计数字晚 0.4s 出现——用户看不到。
+  ///
+  /// 写盘本身仍然是同步的：`mostRecentDocId` 直接读 `UserDefaults`，
+  /// 所以「打开后立即退出」也不会丢记录。
+  private func deferPublish() {
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 400_000_000)
+      self?.refresh()
+    }
   }
 
   func lastOpenedAt(docId: String) -> Date? {

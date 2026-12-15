@@ -9,18 +9,32 @@ import SwiftUI
 /// 表现就是「点进去闪一下又弹回上一页」。
 ///
 /// 本项目里这个重绘是**必然发生**的：`ShelfView` 观察 `ReadingProgress`，
-/// 而 `ReaderView.onAppear` 会写阅读进度 → 书架重绘。
+/// 而 `ReaderView` 会写阅读进度 → 书架重绘。
 /// 所以只要 push 的瞬间书架重绘，就有一部分书会闪退（哪些书取决于
 /// 那一行当时是否在 `LazyVGrid` 的可视区/缓存区里，所以是「部分」）。
 ///
 /// 解法：格子里只放 `Button`，点击时改一个 `@State`；
 /// 真正的 `NavigationLink` 挂在根视图的 `background` 上——它不参与懒回收，
-/// 身份恒定，重绘也不会被销毁。搜索入口（`showSearch`）一直是这么做的，
-/// 所以它从来没闪回；这里把同一套做法抽成可复用组件。
+/// 身份恒定，重绘也不会被销毁。
 ///
-/// 关于 `lastItem`：出栈时 `item` 变 nil，但转场还没结束。
-/// 如果此时把 destination 换成 `EmptyView`，iOS 15 会再弹一次（白闪一下）。
-/// 所以留一份「最近一次推入的目标」，让 destination 在出栈动画期间保持有内容。
+/// ## 为什么 destination 要包一层 `PushContent`
+///
+/// 最初的写法是：
+///
+/// ```swift
+/// destination: {
+///   if let target = item ?? lastItem { destination(target) } else { EmptyView() }
+/// }
+/// ```
+///
+/// `@ViewBuilder` 会把这条 `if/else` 变成 `_ConditionalContent<Destination, EmptyView>`。
+/// 出栈时 `item` 变 nil、`lastItem` 仍在，两个分支的**类型不同**，
+/// SwiftUI 认为是「换了另一个目的地」，于是在转场动画未结束时重建导航栈——
+/// iOS 15 上就表现为**已经推入的页面自己弹回上一层**（用户看到的是
+/// 「点进正文闪一下又退回扉页」，比最初的问题更靠里一层）。
+///
+/// 现在 destination 恒定返回 `PushContent`（类型固定），分支只发生在它**内部**：
+/// 类型不再切换，导航栈就不会被重建。
 struct PushDestination<Item: Hashable, Destination: View>: View {
   @Binding var item: Item?
   let destination: (Item) -> Destination
@@ -36,18 +50,37 @@ struct PushDestination<Item: Hashable, Destination: View>: View {
         }
       ),
       destination: {
-        // `item ?? lastItem`：正常 push 时有 item；出栈动画期间 item 已 nil，
-        // 用 lastItem 兜住，避免 destination 塌成 EmptyView。
-        if let target = item ?? lastItem {
-          destination(target)
-        } else {
-          EmptyView()
-        }
+        // 类型恒为 `PushContent`，`item`/`lastItem` 的取舍在它内部完成。
+        // 出栈动画期间 item 已 nil，用 lastItem 撑住，避免内容塌成空白。
+        PushContent(target: item ?? lastItem, destination: destination)
       },
       label: { EmptyView() }
     )
     .onChange(of: item) { newValue in
       if let newValue { lastItem = newValue }
+    }
+  }
+}
+
+/// `PushDestination` 的目的地容器。
+///
+/// 存在的唯一理由是**让 `NavigationLink` 的 destination 闭包返回一个类型稳定的视图**，
+/// 见 `PushDestination` 的文档。这里出现的 `if/else` 只影响 `PushContent` 内部，
+/// 不会改变 `NavigationLink` 看到的 destination 类型。
+private struct PushContent<Item, Destination: View>: View {
+  let target: Item?
+  let destination: (Item) -> Destination
+
+  var body: some View {
+    Group {
+      if let target {
+        destination(target)
+      } else {
+        // 兜底：正常情况下不会走到（item 与 lastItem 不会同时为 nil，
+        // 除非调用方在初始化后立刻把 item 置 nil）。给一个透明占位而不是
+        // EmptyView，避免 SwiftUI 把整个 destination 判为空而重建栈。
+        Color.clear
+      }
     }
   }
 }

@@ -117,6 +117,8 @@ struct ReaderView: View {
     }
     .onAppear {
       // 打开即记一笔，用来喂书架上的「继续阅读」。
+      // 直接调即可：`markOpened` 内部会把 `@Published` 的发布推迟到
+      // push 转场之后，不会让观察者在转场中重绘（见该方法的注释）。
       // 就地跳转（handleSiYuanLink）不走这里，那个路径在 load() 里自己记。
       ReadingProgress.shared.markOpened(docId: currentDocId ?? entry.docId)
       sessionStart = Date()
