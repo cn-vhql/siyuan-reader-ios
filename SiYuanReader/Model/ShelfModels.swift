@@ -317,6 +317,24 @@ final class ShelfStore: ObservableObject {
 
   // MARK: - 查询
 
+  /// 退出登录时清空。
+  ///
+  /// 单例带来的新义务：以前 `ShelfStore` 是 `ShelfView` 的 `@StateObject`，
+  /// 换服务器/重新登录时整个书架重建，旧数据自然就没了。
+  /// 现在 `shared` 活过 `signOut()`，不清就会把**上一个服务器**的树
+  /// 交给阅读页算「下一篇」——那会跳到另一台机器上的文档 id，必然报错。
+  func reset() {
+    trees = [:]
+    sections = []
+    recommendation = nil
+    recommendPool = []
+    recommendBatches = []
+    recommendCursor = 0
+    errorText = nil
+    isLoading = false
+    loaded = false
+  }
+
   func tree(for notebookId: String) -> [ShelfNode] {
     trees[notebookId] ?? []
   }
