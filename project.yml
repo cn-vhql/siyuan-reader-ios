@@ -34,6 +34,15 @@ targets:
         buildPhase: resources
     settings:
       base:
+        # 必须显式写 PRODUCT_NAME。
+        #
+        # Xcode 27 上省略它时 `PRODUCT_NAME` 会解析成**空字符串**，于是产物名
+        # 变成 `.app`：`xcodebuild archive` 报
+        # "Multiple commands produce '…/Applications/.app'"
+        # （create directory 与 link 两个命令的输出了）。
+        # 旧版 Xcode 会用 `$(TARGET_NAME)` 兜底，所以这个坑在之前的 CI 上
+        # 没暴露过，换到 Xcode 27 的本地机器才碰到。
+        PRODUCT_NAME: SiYuanReader
         PRODUCT_BUNDLE_IDENTIFIER: com.siyuanreader.app
         INFOPLIST_FILE: SiYuanReader/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO

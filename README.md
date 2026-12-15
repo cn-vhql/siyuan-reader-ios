@@ -98,6 +98,45 @@ xcodegen generate
 open SiYuanReader.xcodeproj       # Signing & Capabilities 选自己的 Team 后 Run
 ```
 
+不需要 Apple ID、证书、描述文件——脚本走的是 `CODE_SIGNING_ALLOWED=NO`，
+出来的是**未签名 ipa**，安装靠 Sideloadly / AltStore 现场签。
+
+#### 依赖
+
+- **Xcode**（不是只有 Command Line Tools）。`xcode-select -p` 必须指向
+  `/Applications/Xcode.app/Contents/Developer`。只装 CLT 时 `scripts/typecheck.sh`
+  能跑，但出不了 ipa。
+- **XcodeGen**。没装 brew 的话可以直接用预编译包，不必装 brew：
+
+```bash
+curl -fsSL -o /tmp/xcodegen.zip \
+  https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+mkdir -p ~/bin && cp /tmp/xcodegen-dist/xcodegen/bin/xcodegen ~/bin/ \
+  && chmod +x ~/bin/xcodegen && xattr -d com.apple.quarantine ~/bin/xcodegen
+```
+
+#### 已知坑：`PRODUCT_NAME` 在 Xcode 27 上不会自动兜底
+
+`project.yml` 早先只写了 `PRODUCT_BUNDLE_IDENTIFIER`，没写 `PRODUCT_NAME`。
+旧版 Xcode 会用 `$(TARGET_NAME)` 自动填上，**Xcode 27 上解析为空字符串**，
+产物名于是变成 `.app`，`xcodebuild archive` 报：
+
+```
+error: Multiple commands produce '…/InstallationBuildProductsLocation/Applications/.app'
+    note: Target 'SiYuanReader' has create directory command with output '…/.app'
+    note: Target 'SiYuanReader' has link command with output '…/.app'
+```
+
+已在 `project.yml` 显式写上 `PRODUCT_NAME: SiYuanReader`。改完可以用这条确认：
+
+```bash
+xcodebuild -project SiYuanReader.xcodeproj -scheme SiYuanReader \
+  -configuration Release -sdk iphoneos -showBuildSettings \
+  | grep -E "FULL_PRODUCT_NAME|PRODUCT_NAME"
+# 期望: FULL_PRODUCT_NAME = SiYuanReader.app
+```
+
 ## 首次使用
 
 1. 填写思源地址（如 `http://192.168.3.56:6806`）与 API token（思源 `设置 → 关于 → API token`）。
