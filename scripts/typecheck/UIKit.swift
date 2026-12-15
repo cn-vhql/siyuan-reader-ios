@@ -6,6 +6,7 @@
 
 @_exported import Foundation
 @_exported import AppKit
+@_exported import CoreGraphics
 
 public typealias UIColor = NSColor
 
@@ -29,19 +30,24 @@ open class UITabBarAppearance: NSObject {
 
 open class UINavigationBarAppearance: UITabBarAppearance {}
 
-open class UITabBar: NSObject {
-  public static func appearance() -> UITabBar { UITabBar() }
-  public var standardAppearance: UITabBarAppearance?
-  public var scrollEdgeAppearance: UITabBarAppearance?
-  public var isHidden: Bool = false
-}
-
 /// 仅用于 typecheck：真实 UIKit 里 `UIView` 是 `UIResponder` 子类，
-/// 这里只需要 `performWithoutAnimation` 这个静态入口能被解析。
+/// 这里只需要声明本项目用到的少量成员（`performWithoutAnimation`、transform 等）。
 open class UIView: NSObject {
   public static func performWithoutAnimation(_ actionsWithoutAnimation: () -> Void) {
     actionsWithoutAnimation()
   }
+  public var transform: CGAffineTransform = .identity
+  public var isUserInteractionEnabled: Bool = true
+  public var bounds: CGRect = .zero
+  public var frame: CGRect = .zero
+  public var superview: UIView?
+}
+
+open class UITabBar: UIView {
+  public static func appearance() -> UITabBar { UITabBar() }
+  public var standardAppearance: UITabBarAppearance?
+  public var scrollEdgeAppearance: UITabBarAppearance?
+  public var isHidden: Bool = false
 }
 
 open class UINavigationBar: NSObject {

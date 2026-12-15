@@ -45,7 +45,12 @@ struct ShelfView: View {
         Palette.canvas.ignoresSafeArea()
 
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
+          // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
+          // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
+          // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
+          // 外层只有 5 个固定的块（header/chip/statCards/recommendation/shelves），
+          // 用非懒 VStack 没有性能问题；懒加载交给每个分区内部的 LazyVGrid。
+          VStack(alignment: .leading, spacing: 0) {
             header
             chipRow
             statCards

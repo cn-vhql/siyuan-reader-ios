@@ -12,45 +12,68 @@ import UIKit
 /// 改为由视图自己在 `.onAppear` / `.onDisappear` 里显式调用，配一个深度计数：
 /// 只有计数归零（真正离开所有需要隐藏 tab 的页面）时才恢复，
 /// 这样「扉页 → 目录 → 阅读」任意层进出都不会闪烁。
+///
+/// **隐藏方式：用 `transform` 移出屏幕，不用 `isHidden`。**
+/// 改 `isHidden` 会让 tab bar 从布局里消失，bottom safe area 随之变化，
+/// `TabView` 必须重排整棵子树；iOS 15 的 `NavigationView` 在 push 转场中遇到这次
+/// 重排，会把刚推入的页面当成“栈变了”而自动弹回（「扉页点开始阅读，闪一下又退回」）。
+/// `transform` 不参与布局求解，safe area 保持不变，也就不会触发重排。
+/// 各页面的背景都 `ignoresSafeArea` 到底，原位空出的区域露出的是页面自己的画布。
 enum TabBarController {
   /// 有多少个"需要隐藏 tab"的页面当前可见
   private static var hiddenDepth = 0
+  /// 待执行的「恢复显示」任务；在它跑之前又调用 `hide()` 就取消，
+  /// 避免「详情 → 阅读」这种「旧页 onDisappear 先于新页 onAppear」的瞬间
+  /// 把 tab bar 放回来又藏起来（闪一下）。
+  private static var pendingShow: DispatchWorkItem?
+
+  /// 转场时长：pop 转场期间先不把 tab bar 放回来，等转场结束再恢复。
+  private static let restoreDelay: TimeInterval = 0.35
 
   static func hide() {
     hiddenDepth += 1
+    pendingShow?.cancel()
+    pendingShow = nil
     apply(hidden: true)
   }
 
   static func show() {
     hiddenDepth = max(hiddenDepth - 1, 0)
     guard hiddenDepth == 0 else { return }
-    apply(hidden: false)
+
+    pendingShow?.cancel()
+    let work = DispatchWorkItem {
+      pendingShow = nil
+      guard hiddenDepth == 0 else { return }
+      apply(hidden: false)
+    }
+    pendingShow = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay, execute: work)
   }
 
   /// 强制恢复（例如 signOut 后重建根视图）
   static func reset() {
     hiddenDepth = 0
+    pendingShow?.cancel()
+    pendingShow = nil
     apply(hidden: false)
   }
 
   private static func apply(hidden: Bool) {
-    guard let tabBar = findTabBar() else { return }
-    // 已经一致就不动，避免打断进行中的转场动画
-    guard tabBar.isHidden != hidden else { return }
-
-    // **推迟到下一帧，并且关掉隐式动画。**
-    //
-    // 改 `isHidden` 会改变 bottom safe area，`TabView` 据此重新布局整棵子树。
-    // 若这件事发生在 push/pop 转场播放中的同一帧，iOS 15 的 `NavigationView`
-    // 会把这次重布局当成“栈变了”，于是刚推入的页面自己弹回去。
-    // 推到下一帧，导航动画已经起步、布局已定，就不会被当成栈变化。
-    //
-    // `performWithoutAnimation` 是因为 `isHidden` 有默认 0.25s 隐式动画，
-    // 那段动画与转场叠加时会看到 tab 栏“滑”下去一半又回来。
+    // 推迟到下一帧，避开当前这一帧的转场起始；并按当前视图的实际状态判断是否已一致，
+    // 避免打断进行中的转场动画（也不缓存状态，根视图重建后不会误判）。
     DispatchQueue.main.async {
+      guard let tabBar = findTabBar() else { return }
       UIView.performWithoutAnimation {
-        guard tabBar.isHidden != hidden else { return }
-        tabBar.isHidden = hidden
+        // `isUserInteractionEnabled` 与 hidden 一一对应：隐藏时不可点，显示时可点
+        guard tabBar.isUserInteractionEnabled != hidden else { return }
+        let height = tabBar.bounds.height > 0 ? tabBar.bounds.height : tabBar.frame.height
+        // 布局完成前高度可能是 0：给一个兜底值（标准 tab bar 高度 49pt）
+        let offset = height > 0 ? height : 49
+        tabBar.transform = hidden
+          ? CGAffineTransform(translationX: 0, y: offset)
+          : .identity
+        tabBar.isUserInteractionEnabled = !hidden
       }
     }
   }
