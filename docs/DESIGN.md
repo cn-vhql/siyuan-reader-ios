@@ -1190,7 +1190,16 @@ reader.js:431  postNative({type:'siyuanLink', href})
 
 #### 验证状态
 
-本机（Linux）没有 `swiftc`/`xcodegen`/`xcodebuild`，`scripts/typecheck.sh`（macOS only）跑不了。落地后做了静态核查：全仓无 `TabBarState|tracksReadingProgress|isTabActive|pushDestination|hidesTabBar|NavigationLink` 残留引用、花括号/圆括号配平、每个用 `nav` 的页面都声明了 `@Environment(\.nav)`。真实编译靠 CI（macos-15）。**真机待手测**：深栈不再弹回、侧滑只退一层、文档跳转有转场且保留滚动位置、切 tab 后顶部留白正常。
+本机（Linux）没有 `swiftc`/`xcodegen`/`xcodebuild`，`scripts/typecheck.sh`（macOS only）跑不了。落地后做了静态核查：全仓无 `TabBarState|tracksReadingProgress|isTabActive|pushDestination|hidesTabBar|NavigationLink` 残留引用、花括号/圆括号配平、每个用 `nav` 的页面都声明了 `@Environment(\.nav)`。
+
+**CI 已过**（run 49779637717，macos-15，commit `6ecd5a5`）：`xcodegen generate` + `xcodebuild archive` 均无错，产出 `build/SiYuanReader.ipa`（2.0MB，`MinimumOSVersion = 15.0`）。第一次运行因 macOS runner 排队超时被取消（“not acquired by Runner of type hosted”），重跑即过。
+
+**真机待手测**（iOS 15.7）：
+1. 书架 → 扉页 → 目录 → 正文（4 层深路径）不再弹回，这是原先的主症状；
+2. 侧滑只退一层，且是跟手的；阅读页的侧滑仍走 JS；
+3. 「相关内容」/「下一篇」/`siyuan://` 链接现在是真的 push——有转场，返回时上一页的滚动位置还在；
+4. 切 tab（书架 ↔ 我）后顶部留白不错位；
+5. 底部栏在栈空时显示、进任何一页就消失，返回后立即回来（不再有几秒延迟）。
 
 ---
 
