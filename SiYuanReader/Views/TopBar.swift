@@ -46,8 +46,6 @@ import UIKit
 /// 上面第 1 条那个副作用现在前提已变：每页都 `.navigationBarHidden(true)` + 自绘栏，
 /// 系统导航栏根本不在布局里；而忽略加在页面根内容上，影响范围也只有这一页。
 struct TopBar<Trailing: View>: View {
-/// `TopBarArea` 只做「铺画布色 + 可选发丝线」两件事。
-struct TopBar<Trailing: View>: View {
   let title: String
   var showsBack: Bool = true
   /// 栏底是否画一条发丝线。内容与栏同色时（「我」页）关掉，
@@ -212,9 +210,10 @@ extension TopBar where Trailing == EmptyView {
 /// 用户看到的就是「侧滑毫无反应」。走 `dismiss()` 会同时更新绑定和导航栈
 /// （顶栏的返回按钮用的就是它，一直正常）。
 ///
-/// 每个导航控制器只挂一个手势（协调器用 associated object 挂在 nav 上）；
-/// 谁在窗口里谁就是「当前页」，由 `didMoveToWindow` 维护（push 出去的页的视图
-/// 会被移出 window，pop 回来时重新加回，恰好对应可见性变化）。
+/// 每个导航控制器只挂一个手势（协调器用 associated object 挂在 nav 上）。
+/// **不维护「谁是当前页」的登记**：手势触发时再沿 `nav.topViewController`
+/// 的视图树找那个零尺寸探针，时机永远是对的（push 时旧页视图可能还没从
+/// 窗口里拿掉，pop 回来时新页的 `didMoveToWindow` 又未必再走一次）。
 ///
 /// 用环境里的 `dismiss` 而不是自定义回调：它就是 SwiftUI 自己的返回动作。
 struct SwipeBackEnabler: View {
