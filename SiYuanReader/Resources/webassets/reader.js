@@ -534,6 +534,15 @@
       var html = md.render(text);
       ROOT.innerHTML = html;
 
+      // 换篇淡入：极短的一次透明度过渡，给「内容换了」一个视觉上的段落感。
+      //
+      // 先摘掉旧类、强制一次重排、再挂回去——否则连续两次 render 时
+      // 类名没变，浏览器认为动画已经在跑/跑完了，不会重新触发。
+      // `prefers-reduced-motion` 的退让在 app.css 里处理，这里不做分支。
+      ROOT.classList.remove('doc-enter');
+      void ROOT.offsetWidth;
+      ROOT.classList.add('doc-enter');
+
       applyTaskList(ROOT);
       rewriteAssets(ROOT);
       highlightAll(ROOT);

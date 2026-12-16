@@ -1099,6 +1099,60 @@ XCUITest 验证：模拟器（iPhone 17 / iOS 27.3）从扉页、阅读页各自
 
 ---
 
+#### 文档切换被建模成了「刷新当前页」（2026-12-16 分析，**待拍板**）
+
+真机反馈：「从相关内容返回原文档时，没有返回动效」。
+
+**这不是兼容性 bug，是架构选择的结果。**
+
+「相关内容」/「下一篇」/`siyuan://` 链接走的都是同一条链：
+
+```
+reader.js:431  postNative({type:'siyuanLink', href})
+→ ReaderWebView.swift:275  case "siyuanLink"
+→ ReaderView.swift:386   handleSiYuanLink
+→ ReaderView.swift:315   await load(docId:recordHistory:true)  → payload = loaded
+```
+
+同一个 `ReaderView`、**导航栈一步没动**。所以没有 push/pop 转场；返回时 `goBackInHistory()`（`ReaderView.swift:390`）也只是再 `load` 一次。同一个建模错误还顺带吃掉了**滚动位置**（`render()` 里 `window.scrollTo(0,0)`，`reader.js:545`）——真 push 的话 UIKit 会自动恢复。
+
+一句话：**「跳到另一篇文档」被当成了「刷新当前页面」，而它其实是导航。** 动效和滚动位置是同一个根因的两个症状。
+
+**旧版本只做了淡入止血**：`app.css` 的 `.content.doc-enter`（`docIn .18s ease-out`，仅动 opacity；带位移会在重排时抖动）+ `reader.js:542` 每次 `render` 先摘类、`void ROOT.offsetWidth` 强制重排、再挂回去（否则类名没变不会重触发）；`prefers-reduced-motion` 退让在 CSS 里做。
+
+##### 五轮返工不是兼容性问题，是自绘顶栏的连带债
+
+真正来自 iOS 15 的原生退化只有四条，但它们逼出了一整套 workaround：
+
+| 原生行为（iOS 15） | 付出 |
+|---|---|
+| 栈深 ≥3 时任意层 `@Published` 重绘 → 上面几层被弹掉 | `ReadingProgressVisibility.swift` 105 行 + `ReadingProgress` 发布闸门 |
+| 同栈两个 `NavigationView` → 子页 top safe area 报 0 | `WindowSafeArea.swift` 61 行 + 每页 `.ignoresTopSafeAreaForTopBar()` |
+| `NavigationLink` 在懒容器里身份漂移 → 闪回 | `PushDestination.swift` 99 行（`PushContent` 类型恒定） |
+| `onAppear`/`onDisappear` 不成对 | `TabBarState` 身份集合 + 延迟恢复（约 80 行） |
+
+侧滑那条链的因果更直白：`.navigationBarHidden(true)` 会连带废掉系统的 `interactivePopGestureRecognizer`（稳定行为，不是玄学）→ 自挂 `UIScreenEdgePanGestureRecognizer` → 与 `WKWebView` 的 scrollView pan 竞争失败 → 移到 JS 里判手势。**五次返工一次都不是在调手势，都是在偿还「自绘顶栏」这笔债。**
+
+纯 workaround 代码约 **550 行**，解释注释还有七八百行，占 7286 行的 18%。数值不算灾难，但它们全是**承重墙**，且无法用外部文档验证。
+
+##### 三条路线（待用户拍板，尚无结论）
+
+| | A 自绘导航栈 | B 迁 Flutter | C 提最低版本到 iOS 16 换 `NavigationStack` |
+|---|---|---|---|
+| 做法 | `[Page]` 数组 + ZStack + 自己的 push/pop 转场，删掉 4 处 `NavigationView` | 全部重写 | `project.yml` 改 `deploymentTarget` |
+| 净代码量 | 加 ~250 / 删 ~450 → 约 −200 | 7286 行 Swift 重写；1020 行 JS/CSS **可原样保留**（`webview_flutter`） | 删 ~400 / 加 ~80 |
+| 顺带解决 | 深栈弹回、safe area 报 0、链接身份漂移、`onAppear` 成对、**文档切换动效** | 同上 + 一次解决两个平台 | 上述四条 iOS 15 坑全部消失 |
+| 新风险 | 要自己实现可打断转场、速度交接、VoiceOver 双指擦除返回 | 引擎让 ipa 从 2MB 涨到 ~20MB；工具链与 CI 全换；**丢掉全部踩坑知识** | 老设备（6s/7/SE1）装不上 |
+| 工作量 | 1–2 天 | 1–2 周，且前期无法验证 | 半天 |
+
+**倾向 A**：理由不是「代码更少」，而是它把「系统容器在本机上怎么表现」这个变量彻底删掉。真正贵的也不是那 550 行，而是**这台开发机是 Linux，没有 Xcode 也没有模拟器**——任何验证都是 push → CI 1.5 分钟 → 下 ipa → 装机 → 人肉手测。「时灵时不灵」的问题在这里最贵。
+
+**Flutter 的实话**：它确实从根上解决（没有 iOS 15 遗留容器，`CupertinoPageRoute` 的侧滑可覆盖任意内容含 WebView），但为了一个能跑、单用途、7k 行的只读阅读器重写一遍，用的是「换掉整个平台」去避免「不用 `NavigationView`」——而后者只要 250 行。
+
+**决定权在「真机能不能升到 iOS 16+」**：能升则 C 最便宜（半天），不能升则 A。
+
+---
+
 ## 13. 已删除的写能力（存档，供将来参考）
 
 2026-12-15 删除了三个文件共 601 行：

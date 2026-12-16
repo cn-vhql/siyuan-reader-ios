@@ -299,6 +299,25 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 .
   display: flex; flex-direction: column; align-items: center;
   gap: 14px; padding: 22vh 0; color: var(--fg-soft);
 }
+
+/* 正文换篇时的淡入。
+ *
+ * 为什么需要：文档内跳转（「相关内容」「下一篇」、siyuan:// 链接）走的是
+ * 「同一个 ReaderView 换 payload」，导航栈根本不动——没有 push 转场，
+ * 换篇就是把 DOM 一次性替掉，看起来像卡了一下。
+ *
+ * 这里**只补视觉上的段落感**，不是真正的转场（真正的转场要等导航栈自绘，
+ * 见 docs/DESIGN.md 的「文档切换不是导航」）。
+ *
+ * 只动 opacity、不动 transform：换篇时正文高度会变，带位移的动画会因为
+ * 重排抖动；而且从 0.6 起淡入已经够让眼睛认出新内容开始了。
+ */
+.content.doc-enter { animation: docIn .18s ease-out both; }
+@keyframes docIn { from { opacity: .6; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .content.doc-enter { animation: none; }
+}
+
 .spinner {
   width: 26px; height: 26px;
   border: 2.5px solid var(--border);
