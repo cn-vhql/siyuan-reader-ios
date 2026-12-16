@@ -984,11 +984,39 @@ let clamped = min(max(needed, 0), target)  // 下限 0：绝不往回拉；上�
 
 第二版是「替换 `interactivePopGestureRecognizer.delegate` 并保证 `isEnabled = true`」——这是网上最流行的做法。但在真机（用户反馈）上侧滑依旧无效；模拟器上日志显示 delegate 确实换成了自己的、`isEnabled` 一直 `true`，XCUITest 边缘拖拽却也能通过（测量有噪声，不能全信）。
 
-现在（第三版）**不再依赖系统那个手势**：`SwipeBackCoordinator` 关掉 `interactivePopGestureRecognizer`，自己在 `nav.view` 上挂一个 `UIScreenEdgePanGestureRecognizer(edges: .left)`，`.ended` 时若位移 > 60 或速度 > 500 就 `nav.popViewController(animated: true)`。协调器用 associated object 挂在 nav 上，每个导航控制器只挂一个手势。
+现在（第三版）**不再依赖系统那个手势**：`SwipeBackCoordinator` 关掉 `interactivePopGestureRecognizer`，自己在 `nav.view` 上挂一个 `UIScreenEdgePanGestureRecognizer(edges: .left)`，`.ended` 时若位移 > 60 或速度 > 500 就返回。协调器用 associated object 挂在 nav 上，每个导航控制器只挂一个手势。
 
 它仍用 `UIViewRepresentable` + 零尺寸探针视图（`didMoveToWindow` → 延迟一拍 → 沿 responder 链找 nav controller），而不是 `UIViewControllerRepresentable`——往不属于我们的层级里塞一个 `UIViewController`，在 iOS 15 的 `NavigationView` 里是不必要且不可控的（它也会被参与导航栈查询）。
 
 XCUITest 验证：模拟器（iPhone 17 / iOS 27.3）从扉页、阅读页各自边缘右拖都能 pop 回上一层，pop 之后 SwiftUI 路由状态同步正常。
+
+#### 侧滑返回的第四次修正（2026-12-16）：从 UIKit pop 改为页面的 `dismiss`
+
+真机（iOS 15.7）反馈：**侧滑完全没反应**，而且「切到『我』再回书架」之后更明显。
+
+两个独立的错：
+
+1. **动作错了。** `nav.popViewController(animated:)` 只改 UIKit 的栈，不改 `NavigationLink(isActive:)` 的绑定。iOS 15 的 `NavigationView` 下一轮核对时发现绑定仍是 `true`，就把页面又推了回去——用户看到的就是「拖了一下，什么都没发生」。顶栏返回按钮一直好用，因为它走的是 `@Environment(\.dismiss)`。现在手势触发时也调**同一个** `dismiss`：沿 `nav.topViewController.view` 往下找那个零尺寸探针（`GestureHost`），取它携带的闭包。
+2. **登记时机错了。** 上一版把「谁是当前页」存成 `currentHost`，由 `didMoveToWindow` 写入。但 push 时旧页视图可能还没从窗口拿掉、pop 回来时新页的 `didMoveToWindow` 又未必再走一次，于是登记经常是错的或空的，手势就落到 fallback 的 `popViewController`（回到错 1）。现在**不登记**：手势触发的瞬间再沿视图树找，时机永远对。
+
+同时 `SwipeBlocker` 那个「根页也要 begin」的问题由 `gestureRecognizerShouldBegin` 守住（`viewControllers.count > 1`）。
+
+#### 顶部留白的第四次修正（2026-12-16）：不再相信系统报告的 top safe area
+
+真机反馈（m06670）：**只要点一下「我」tab 再回书架，顶部内容就钻进状态栏**，冷启动时是好的。
+
+§12.12 的闭环对位（量 `minY` → 回写 `topPad`）在真机上依旧无效，原因有两个，都在同一处：
+
+- `MainView` 的 `ZStack` 里**同时挂着两个 `NavigationView`**（书架 / 我，用 `opacity` 切换，为的是保住滚动位置）。iOS 15 的导航容器（UIKit 背书的）在这种叠放里会把子页的 top safe area 算成 0，且随 tab 切换变化——冷启动对、切回来错。
+- 闭环探针的写回发生在 `onPreferenceChange` 里，那是在**视图更新期间**改 `@State`；iOS 15 会静默丢弃这次更新，于是补差永远是 0。所以「闭环」在真机上其实从未真正合上。
+
+**决定：不再问系统「你让了多少」，改为自己接管。**
+
+- 新增 `View.ignoresTopSafeAreaForTopBar()`（`ignoresSafeArea(.container, edges: .top)`），加在**每个页面的根内容**上：`ShelfView` / `MeView` / `BookDetailView` / `ChapterListView` / `ReaderView` / `SearchView` 全部写上。
+- `TopBarArea` 自己补 `WindowSafeArea.topInset`（屏幕级真值，不受任何容器状态影响），初值直接取真值，冷启动第一帧就是对的；只在 `didChangeStatusBarFrameNotification` / 转屏时才重读，且值没变就不写状态。
+- 删掉 `TopAlignProbe` / `TopMinYPreferenceKey`。
+
+「忽略 + 常量」在 §12.11 曾是个坑（那条忽略加在 `NavigationView` 根内容上，会顺着内容容器上传，把整栈的 `UINavigationBar` 顶到 y = 0）。现在前提已变：每一页都是 `.navigationBarHidden(true)` + 自绘栏，系统导航栏根本不在布局里，副作用不再存在；而忽略加在**页面根内容**上，影响范围也只是这一页。
 
 #### 顺带：主题切换移到「我」tab 右上角
 

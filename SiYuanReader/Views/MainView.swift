@@ -57,6 +57,9 @@ struct MainView: View {
     .overlay(alignment: .bottom) {
       TabBarHost(selection: $selection)
     }
+    // 顶部不再在这里做任何事：留白是每页 `TopBarArea` 自己的责任
+    // （每个页面根内容 `.ignoresTopSafeAreaForTopBar()` + 按屏幕真值补），
+    // 这样「切 tab 后系统把子页 top safe area 算成 0」就不再影响任何一页。
   }
 }
 
@@ -138,6 +141,9 @@ struct MeView: View {
         }
       }
       .background(Palette.canvas.ignoresSafeArea())
+      // 同 `ShelfView`：自己忽略 top，`TopBarArea` 按屏幕真值补回。
+      // 这一页尤其必须写：它就是「切 tab 后书架顶部错位」的触发方。
+      .ignoresTopSafeAreaForTopBar()
       .navigationBarHidden(true)
       .sheet(isPresented: $showSettings) {
         SettingsView().environmentObject(state)

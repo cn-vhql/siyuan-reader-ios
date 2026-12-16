@@ -147,8 +147,9 @@ struct ShelfView: View {
       // 现在本页与 push 出来的每一层共用同一套顶部处理（本页用不带标题的
       // `TopBarArea`，因为顶行是搜索框而不是标题栏）。
       //
-      // 顶部留白由系统安全区负责，`TopBarArea` 不补任何高度
-      // （补了就多空一行——上一版就是这么错的，见 `TopBar` 注释）。
+      // 顶部留白归 `TopBarArea`：它按 `WindowSafeArea.topInset`（屏幕真值）自己补，
+      // 本页只负责忽略系统 top（`.ignoresTopSafeAreaForTopBar()`，下文），
+      // 两边配套。切 tab 时 iOS 15 会把本页 top safe area 报成 0，而屏幕真值不会变。
       //
       // 底部不需要量：栏是 `MainView` 的 `overlay`，不参与本页布局，
       // 所以内容区恒结束在安全区边界，缺的正好是栏体 49pt
@@ -203,6 +204,11 @@ struct ShelfView: View {
       }
       // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
       .background(Palette.canvas.ignoresSafeArea())
+      // 顶部不再问系统「你让了多少」：本页自己忽略 top，由 `TopBarArea`
+      // 按屏幕真值补回（理由见 `ignoresTopSafeAreaForTopBar` 的注释）：
+      // 切 tab 后 iOS 15 会把这里的 top safe area 算成 0，而按屏幕真值补
+      // 就不受影响。
+      .ignoresTopSafeAreaForTopBar()
       // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
       // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，
       // 而不是把结果一并丢掉。设置仍是 sheet——那是个做完就关的任务。

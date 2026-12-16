@@ -16,9 +16,8 @@ enum WindowSafeArea {
 
   /// 屏幕顶部的安全区（状态栏 / 刘海）：竖屏 44～59，横屏 0。
   ///
-  /// 在这里它扮演的是「真值」：`TopBarArea` 的 `TopAlignProbe` 拿它和栏顶边
-  /// 的全局 `minY` 相减，把内容收敛到状态栏下沿（见 `TopBar.swift`、
-  /// `docs/DESIGN.md` §12.12）。
+  /// 在这里它扮演的是「真值」：`TopBarArea` 拿它直接作为顶部留白
+  /// （见 `TopBar.swift`、`docs/DESIGN.md` §12.13）。
   ///
   /// 为什么需要这个真值：iOS 15 的 `NavigationView` 在 `.navigationBarHidden(true)`
   /// 且被 `ZStack` 包着做 tab 切换之后，会把子视图的 top safe area 报成 0，

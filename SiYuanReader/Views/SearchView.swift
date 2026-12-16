@@ -101,6 +101,8 @@ struct SearchView: View {
       }
     }
     .background(Palette.canvas.ignoresSafeArea())
+    // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
+    .ignoresTopSafeAreaForTopBar()
     .pushDestination($route) { entry in
       ReaderView(entry: entry)
     }

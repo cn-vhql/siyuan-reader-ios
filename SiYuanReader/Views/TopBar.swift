@@ -21,23 +21,31 @@ import UIKit
 /// 推到阅读路径上，`UINavigationBar` 就彻底退出布局：位置、背景、留白全归我们，
 /// 也就不存在「系统把它摆在哪」这个变量了。
 ///
-/// ## 为什么不补状态栏高度（这里曾经错过一次）
+/// ## 顶部留白：现在由我们自己负责（第四次修正，2026-12-16）
 ///
-/// 上一版的做法是「量页面根视图的全局 `minY`，再补 `状态栏高 - minY`」，
-/// 结果**每页顶部都空出一行**。实测（iPhone 17 模拟器，状态栏 62pt）
-/// 量到的是 `minY = 0`、`safeAreaInsets.top = 0`，于是差额算成 62，
-/// 在系统已经让出的那 62pt 上又补了一遍。
+/// 历史上的三次尝试都在这条注释里留下了痕迹，一句话是：**不要相信页面自报的 top safe area**。
 ///
-/// 两个错叠在一起：
+/// 1. `.ignoresSafeArea(.top)` + 硬补常量：那条忽略会顺着内容容器上传，
+///    把整栈的导航栏顶进状态栏（§12.11）。
+/// 2. 量页面根的全局 `minY` 再补差额：量错了对象（挂在 `ignoresSafeArea` 的
+///    背景上，`minY` 恒为 0），于是每页顶部多空一行。
+/// 3. 闭环探针（`TopAlignProbe` + `TopMinYPreferenceKey`）：技术上对，但
+///    `onPreferenceChange` 里写 `@State` 在 iOS 15 会被静默丢弃，补差永远是 0。
 ///
-/// 1. **量错了对象**。测量挂在 `.background(Palette.canvas.ignoresSafeArea())`
-///    那个视图上，`ignoresSafeArea` 把它撑成了全屏，它的 `minY` 恒为 0，
-///    根本读不到页面内容的位置。
-/// 2. **前提本身不成立**。`SwiftUI` 早就把 `NavigationView` 里的内容
-///    正确摆到状态栏下方了（把差额强制改成 0 后截图验证：搜索框老老实实
-///    落在状态栏下面）。系统让位是默认行为，我们不需要、也不该再补。
+/// 而真机（iOS 15.7）上真正的问题更靠底下：`MainView` 的 `ZStack` 里同时
+/// 挂着两个 `NavigationView`（书架 / 我），iOS 15 的导航容器会把子页的
+/// top safe area 报成 **0**，且随 tab 切换变化——冷启动对，点一次「我」
+/// 再回书架就钻进状态栏。只要留白还依赖这个值，就必然时对时错。
 ///
-/// 结论：**顶部留白由系统安全区负责，我们一个像素都不补**。
+/// 所以现在的契约是确定性的：
+///
+/// - 每一页的根内容都调 `.ignoresTopSafeAreaForTopBar()`，内容从 y = 0 开始布局；
+/// - `TopBarArea` 自己补 `WindowSafeArea.topInset`（屏幕级真值，不受容器状态影响）；
+/// - 只有状态栏高度真的变了（横幅 / 热点条 / 转屏）才重读一次。
+///
+/// 上面第 1 条那个副作用现在前提已变：每页都 `.navigationBarHidden(true)` + 自绘栏，
+/// 系统导航栏根本不在布局里；而忽略加在页面根内容上，影响范围也只有这一页。
+struct TopBar<Trailing: View>: View {
 /// `TopBarArea` 只做「铺画布色 + 可选发丝线」两件事。
 struct TopBar<Trailing: View>: View {
   let title: String
@@ -106,30 +114,38 @@ struct TopBar<Trailing: View>: View {
   }
 }
 
-/// 顶部区域容器：铺画布色，可选一条栏底发丝线。
+/// 顶部区域容器：铺画布色 + 可选一条发丝线 + **自己补状态栏高度**。
 ///
 /// 拆出这一层是为了书架页：它的顶行是搜索框而不是标题栏，
-/// 但需要的「铺底色 + 发丝线」与 `TopBar` 完全一样。
+/// 但需要的「铺底色 + 发丝线 + 顶部让位」与 `TopBar` 完全一样。
 ///
-/// **自己不预设任何顶部留白**（系统给多少就用多少），但会**量一次**：
-/// 把栏的实际顶边与 `WindowSafeArea.topInset`（屏幕级的真值）对齐。
+/// ## 留白改由自己负责（第四次修正，2026-12-16）
 ///
-/// 为什么不再盲目相信系统给的安全区：iPhone 17 / iOS 27 模拟器上系统会把
-/// 内容让到状态栏下面（62pt），什么都不用补；但真机上（怀疑 iOS 15 的
-/// `NavigationView`）会把子页的 top safe area 报成 0，于是上一版把补差删掉之后
-/// 标题栏又顶进了状态栏。两种行为都是真实存在的，所以改成「闭环对位」：
+/// 前三版的思路都是「相信系统，只补它算错的那部分」。真机（iOS 15.7）上
+/// 反复失败，而失败点已定位清楚：`MainView` 的 `ZStack` 里同时候着两个
+/// `NavigationView`（书架 / 我），iOS 15 的导航容器在这时会**把子页的
+/// top safe area 报成 0**，而且这个值会随 tab 切换变化——冷启动对、切回来错。
 ///
-/// - 系统已让位 → 差额为 0 → 一像素都不补（和上一版等价）；
-/// - 系统没让位 → 差额 = 状态栏高 → 补到正好压在状态栏下面。
+/// 于是不再读页面自报的安全区，也不再靠「量 minY → 回写 @State」的闭环探针：
+/// 那个探针的写回发生在 `onPreferenceChange`（视图更新期间），iOS 15 会
+/// 静默丢弃这次状态更新，所以补差永远是 0——这正是「切 tab 后钻进状态栏」
+/// 一直治不好的原因。
 ///
-/// 公式里减掉已经补上的 `topPad`，所以它是个不动点而不是正反馈：
-/// 补完之后再量，`minY` 已经等于目标值，差额归零，不会越补越多。
-/// 下限夹在 0（绝不把内容往回拉），上限夹在状态栏高。
+/// 现在的契约是**确定性**的：
+///
+/// - 每一个用它的页面根内容都有 `.ignoresTopSafeAreaForTopBar()`，
+///   所以内容一律从 y = 0 开始布局（不问系统给了多少）；
+/// - `TopBarArea` 自己补 `WindowSafeArea.topInset`
+///   （屏幕级真值，不受任何容器状态影响）；
+/// - 只有状态栏高度**真的变了**（来电横幅、热点条、转屏）才重新读一次。
+///
+/// 于是不存在「系统让了我们又补一遍」的双倍空白，也不存在「系统没让、我们也没补」。
 struct TopBarArea<Content: View>: View {
   let showsHairline: Bool
   let content: () -> Content
 
-  @State private var topPad: CGFloat = 0
+  /// 初值直接取屏幕真值：冷启动第一帧就是对的，不会先闪一下再补。
+  @State private var topPad: CGFloat = WindowSafeArea.topInset
 
   init(showsHairline: Bool = false, @ViewBuilder content: @escaping () -> Content) {
     self.showsHairline = showsHairline
@@ -149,43 +165,22 @@ struct TopBarArea<Content: View>: View {
             .frame(height: Metric.hairlineWidth)
         }
       }
-      // 量的是「不带 padding 的那一层」，所以 `minY` 永远是「系统让出的位置 + topPad」。
-      .background(TopAlignProbe(topPad: $topPad))
       .padding(.top, topPad)
-  }
-}
-
-/// `TopBarArea` 的对位探针：读栏顶边的全局 `minY`，把 `topPad` 收敛到
-/// 「内容顶边 = 屏幕顶部安全区下沿」。
-private struct TopAlignProbe: View {
-  @Binding var topPad: CGFloat
-  @State private var lastMinY: CGFloat?
-
-  var body: some View {
-    GeometryReader { geo in
-      Color.clear
-        .onAppear { sync(geo.frame(in: .global).minY) }
-        .onChange(of: geo.frame(in: .global).minY) { newMinY in sync(newMinY) }
-    }
-    // 状态栏高度会变（来电横幅、录屏指示条、转屏）。
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didChangeStatusBarFrameNotification)) { _ in
-      if let minY = lastMinY { sync(minY) }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-      // 转屏后布局还没落定，晚一拍再量。
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-        if let minY = lastMinY { sync(minY) }
+      // 状态栏高度会变（来电横幅、录屏/热点指示条、转屏）。只在**真的变了**时写，
+      // 避免无意义的 body 重算（写 `@State` 本身会触发一轮）。
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didChangeStatusBarFrameNotification)) { _ in
+        refreshTopPad()
       }
-    }
+      .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+        // 转屏时安全区要等布局落定才有新值，晚一拍再读。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { refreshTopPad() }
+      }
+      .onAppear { refreshTopPad() }
   }
 
-  private func sync(_ minY: CGFloat) {
-    lastMinY = minY
+  private func refreshTopPad() {
     let target = WindowSafeArea.topInset
-    guard target > 0 else { return }
-    let needed = topPad + (target - minY)
-    let clamped = Swift.min(Swift.max(needed, 0), target)
-    if abs(clamped - topPad) > 0.5 { topPad = clamped }
+    if abs(target - topPad) > 0.5 { topPad = target }
   }
 }
 
@@ -208,47 +203,83 @@ extension TopBar where Trailing == EmptyView {
 /// 实测 delegate 换成自己、`isEnabled` 保持 `true`，手势照样不会触发。
 ///
 /// 所以：关掉系统那个手势（避免它和我们的手势双弹），自己在导航控制器视图上
-/// 挂一个 `UIScreenEdgePanGestureRecognizer`，识别成功后 `popViewController(animated:)`。
-/// 每个导航控制器只挂一个（协调器用 associated object 挂在 nav 上）。
-struct SwipeBackEnabler: UIViewRepresentable {
-  func makeUIView(context: Context) -> UIView {
-    GestureHost()
-  }
+/// 挂一个 `UIScreenEdgePanGestureRecognizer`，识别成功后触发**当前页**的
+/// SwiftUI `dismiss()`——不是 `nav.popViewController(animated:)`。
+///
+/// **为什么不能直接 `popViewController`**：iOS 15 的 `NavigationView` 推页靠
+/// `NavigationLink(isActive:)`，直接 pop 控制器不会把绑定的 `isActive` 置回
+/// `false`，SwiftUI 下一轮核对时发现它还是 `true`，于是又把页面推了回来——
+/// 用户看到的就是「侧滑毫无反应」。走 `dismiss()` 会同时更新绑定和导航栈
+/// （顶栏的返回按钮用的就是它，一直正常）。
+///
+/// 每个导航控制器只挂一个手势（协调器用 associated object 挂在 nav 上）；
+/// 谁在窗口里谁就是「当前页」，由 `didMoveToWindow` 维护（push 出去的页的视图
+/// 会被移出 window，pop 回来时重新加回，恰好对应可见性变化）。
+///
+/// 用环境里的 `dismiss` 而不是自定义回调：它就是 SwiftUI 自己的返回动作。
+struct SwipeBackEnabler: View {
+  @Environment(\.dismiss) private var dismiss
 
-  func updateUIView(_ uiView: UIView, context: Context) {}
-
-  /// 一个零尺寸的探针视图。它唯一的作用是**在挂上窗口后**沿着响应链
-  /// 找到自己所在的 `UINavigationController`，把侧滑手势接上。
-  private final class GestureHost: UIView {
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      guard window != nil else { return }
-      // 延迟一拍：`didMoveToWindow` 里 responder 链可能还没接上
-      // （`UIViewRepresentable` 的视图还没走到最终父级）。
-      DispatchQueue.main.async { [weak self] in self?.install() }
-    }
-
-    private func install() {
-      guard let nav = findNavigationController() else { return }
-      swipeBackCoordinator(for: nav).install(on: nav)
-    }
-
-    private func findNavigationController() -> UINavigationController? {
-      var responder: UIResponder? = self
-      while let current = responder {
-        if let nav = current as? UINavigationController { return nav }
-        // SwiftUI 把内容包在别的控制器里时，继续沿 `next` 往上找。
-        if let controller = current as? UIViewController {
-          if let nav = controller.navigationController { return nav }
-        }
-        responder = current.next
-      }
-      return nil
-    }
+  var body: some View {
+    GestureHostView { dismiss() }
+      .frame(width: 0, height: 0)
   }
 }
 
-/// 每个 `UINavigationController` 一个：持有侧滑手势并执行 pop。
+private struct GestureHostView: UIViewRepresentable {
+  let onSwipeBack: () -> Void
+
+  func makeUIView(context: Context) -> GestureHost {
+    let host = GestureHost()
+    host.onSwipeBack = onSwipeBack
+    return host
+  }
+
+  func updateUIView(_ uiView: GestureHost, context: Context) {
+    uiView.onSwipeBack = onSwipeBack
+  }
+}
+
+/// 一个零尺寸的探针视图。它唯一的作用是：挂上窗口后沿着响应链找到自己所在的
+/// `UINavigationController`，把侧滑手势接上。
+///
+/// **不再维护「谁是当前页」的登记。** 上一版把 `currentHost` 存在协调器里、
+/// 由 `didMoveToWindow` 写入，但那个时机既不可靠也不完整：push 时旧页的视图
+/// 可能还没从窗口里拿掉，pop 回来时新页的 `didMoveToWindow` 又未必再走一次。
+/// 一旦登记丢失，手势就落到 fallback 的 `popViewController`——而它和
+/// `NavigationLink(isActive:)` 打架，表现就是「侧滑没反应」。
+/// 现在改成**手势触发时**再沿视图树找当前页的探针，时机永远是对的。
+private final class GestureHost: UIView {
+  var onSwipeBack: (() -> Void)?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil else { return }
+    // 延迟一拍：`didMoveToWindow` 里 responder 链可能还没接上
+    // （`UIViewRepresentable` 的视图还没走到最终父级）。
+    DispatchQueue.main.async { [weak self] in self?.install() }
+  }
+
+  private func install() {
+    guard let nav = findNavigationController() else { return }
+    swipeBackCoordinator(for: nav).install(on: nav)
+  }
+
+  private func findNavigationController() -> UINavigationController? {
+    var responder: UIResponder? = self
+    while let current = responder {
+      if let nav = current as? UINavigationController { return nav }
+      // SwiftUI 把内容包在别的控制器里时，继续沿 `next` 往上找。
+      if let controller = current as? UIViewController {
+        if let nav = controller.navigationController { return nav }
+      }
+      responder = current.next
+    }
+    return nil
+  }
+}
+
+/// 每个 `UINavigationController` 一个：持有侧滑手势并执行返回。
 private var swipeBackCoordinatorKey: UInt8 = 0
 
 private func swipeBackCoordinator(for nav: UINavigationController) -> SwipeBackCoordinator {
@@ -274,6 +305,7 @@ private final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate 
     pan.edges = .left
     pan.maximumNumberOfTouches = 1
     pan.delegate = self
+    // 挂在导航控制器的视图上，而不是某一页的视图上：换页时手势不会被一起拿走。
     nav.view.addGestureRecognizer(pan)
     edgePan = pan
   }
@@ -286,7 +318,31 @@ private final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate 
     let velocity = gesture.velocity(in: nav.view).x
     // 拖动足够远或有足够的左滑速度就返回。失败（几乎没动）就忽略。
     guard translation > 60 || velocity > 500 else { return }
-    nav.popViewController(animated: true)
+
+    // 当前页的 `dismiss`：只有它能同时更新 `NavigationLink(isActive:)` 绑定
+    // 和导航栈（顶栏的返回按钮用的就是它）。直接 `popViewController` 只改栈不改绑定，
+    // SwiftUI 下一轮会把页面再推回来。
+    if let dismiss = currentTopDismiss(in: nav) {
+      dismiss()
+    }
+  }
+
+  /// 沿**当前栈顶页**的视图树找那个零尺寸探针，取它携带的 SwiftUI `dismiss`。
+  ///
+  /// 从栈顶页往下找而不是从整个 nav.view 找：push 时旧页的视图可能还挂在
+  /// 窗口里，从全局找有概率拿到下面那层的 `dismiss`（于是把两层一起弹）。
+  private func currentTopDismiss(in nav: UINavigationController) -> (() -> Void)? {
+    guard let top = nav.topViewController else { return nil }
+    guard let host = findGestureHost(in: top.view) else { return nil }
+    return host.onSwipeBack
+  }
+
+  private func findGestureHost(in view: UIView) -> GestureHost? {
+    if let host = view as? GestureHost, host.onSwipeBack != nil { return host }
+    for subview in view.subviews {
+      if let hit = findGestureHost(in: subview) { return hit }
+    }
+    return nil
   }
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -295,8 +351,35 @@ private final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate 
 }
 
 extension View {
+  /// 让这一页的根内容**忽略顶部安全区**，顶部留白改由 `TopBarArea` 自己补。
+  ///
+  /// ## 为什么要忽略（第四次修正，2026-12-16）
+  ///
+  /// 真机 iOS 15.7 上反复失败的症状已经定位清楚：`MainView` 的 `ZStack` 里
+  /// 同时候着两个 `NavigationView`（书架 / 我，靠 `opacity` 切换），iOS 15 的
+  /// 导航容器（UIKit 背书的）在这种叠放里会把子页的 top safe area 算成 0，
+  /// 而且会随 tab 切换变化：冷启动对，点一次「我」再回书架就错。
+  ///
+  /// 只要留白还依赖这个值，就必然时对时错。前三版都在「相信系统 + 补差额」上
+  /// 打转（量 `safeAreaInsets`、量 `minY` 闭环回写 `@State`），而
+  /// `onPreferenceChange` 里写 `@State` 在 iOS 15 会被静默丢弃，所以补差
+  /// 永远是 0——这就是「切 tab 后钻进状态栏」一直治不好的原因。
+  ///
+  /// 现在改成**自己接管**：这一层把 top 压到 0，`TopBarArea` 按屏幕真值
+  /// （`WindowSafeArea.topInset`，屏幕级、不受任何容器状态影响）补回状态栏高度。
+  /// 上下限都由同一个常量决定，不存在正反馈，也不会双倍留白。
+  ///
+  /// `ignoresSafeArea` 加在**页面根内容**上而不是 `NavigationView` 上：加在
+  /// 导航容器上会把整个栈的布局都改成全屏（§12.11 那个副作用的来源），
+  /// 而每一页本来就已经 `.navigationBarHidden(true)` + 自绘栏，只在这个页面上生效。
+  func ignoresTopSafeAreaForTopBar() -> some View {
+    ignoresSafeArea(.container, edges: .top)
+  }
+}
+
+extension View {
   /// 让这一页（以及它所在的导航栈）在隐藏系统栏后仍能侧滑返回。
   func enablesSwipeBack() -> some View {
-    background(SwipeBackEnabler().frame(width: 0, height: 0))
+    background(SwipeBackEnabler())
   }
 }

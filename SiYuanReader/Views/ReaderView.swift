@@ -66,6 +66,8 @@ struct ReaderView: View {
     }
     // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
     .navigationBarHidden(true)
+    // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
+    .ignoresTopSafeAreaForTopBar()
     .enablesSwipeBack()
     .hidesTabBar()
     .overlay(alignment: .bottom) {

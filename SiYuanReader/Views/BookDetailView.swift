@@ -86,6 +86,9 @@ struct BookDetailView: View {
       }
     }
     .background(Palette.canvas.ignoresSafeArea())
+    // 顶部交给 `TopBarArea` 按屏幕真值补（本页忽略系统 top，理由见
+    // `ignoresTopSafeAreaForTopBar` 的注释）。
+    .ignoresTopSafeAreaForTopBar()
     .pushDestination($route) { route in
       switch route {
       case let .reader(docId, title):
