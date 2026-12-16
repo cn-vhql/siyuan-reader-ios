@@ -28,7 +28,8 @@ enum MainTab: Hashable {
 ///    写入就丢失——这正是上一版反复失效的原因）。
 ///
 /// 自绘之后这两个问题一起消失：栏是这个视图里的一层，**颜色我们自己填**，
-/// 而它挂在 `NavigationView` 的根内容上，push 的第一帧就跟着根内容一起被盖掉。
+/// 而它挂在 `NavStackHost` 的根页上（`MainView` 的 `overlay`），
+/// 可见性只看 `router.isAtRoot`——栈一变深它就该退场。
 ///
 /// ## 布局契约
 ///

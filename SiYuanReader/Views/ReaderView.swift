@@ -23,11 +23,14 @@ struct ReaderEntry: Hashable, Identifiable {
 struct ReaderView: View {
   @EnvironmentObject private var state: AppState
   @Environment(\.colorScheme) private var colorScheme
-  /// 侧滑返回（阅读页走 JS 回传，见 `onSwipeBack`）。
-  /// 和顶栏返回按钮共用同一个动作：它会同时更新 `NavigationLink(isActive:)`
-  /// 绑定和导航栈，直接 `popViewController` 只改栈不改绑定，SwiftUI 下一轮
-  /// 会把页面再推回来（那正是「侧滑没反应」的旧症状）。
-  @Environment(\.dismiss) private var dismiss
+  /// 导航动作。
+  ///
+  /// 自绘导航栈之后，**每一篇正文就是一个真的页面**：文档内链接、
+  /// 「下一篇」都是 `nav.push(.reader(...))`，返回是 `nav.pop()`。
+  /// 以前是「就地换正文 + 自记一份 history」，那套东西是为了绕开
+  /// iOS 15 `NavigationView` 深栈下弹页的毛病；现在栈由我们自己管，
+  /// 每个页面天然保留自己的滚动位置，历史就是个多余的概念。
+  @Environment(\.nav) private var nav
 
   let entry: ReaderEntry
 
@@ -36,7 +39,6 @@ struct ReaderView: View {
   @State private var currentTitle: String = ""
   @State private var isLoading = true
   @State private var errorText: String?
-  @State private var history: [(id: String, title: String)] = []
   @State private var toast: String?
   /// 同目录下的下一篇。由 `ShelfStore.shared` 的树算一次快照，不订阅它。
   @State private var nextEntry: ReaderEntry?
@@ -46,11 +48,17 @@ struct ReaderView: View {
   /// 本次阅读开始时刻。放 @State 而非 ReadingProgress，因为它是**这个视图**的会话。
   @State private var sessionStart: Date?
 
+  /// 本页是否在栈顶（`NavStack` 提供）。
+  ///
+  /// 自绘栈里被盖住的页面不会收到 `onDisappear`，所以「什么时候算在阅读」
+  /// 只看这个值：盖住时把这段时长结掉，露出时重新开一段。
+  @Environment(\.isTopPage) private var isTopPage
+
   var body: some View {
     // 顶栏自绘（`TopBar`）。阅读页是全 App 最不该被系统导航栏干扰的一页：
     // 正文从栏下第一像素开始铺纸色，栏的位置一旦由系统摆错，整页就错位。
     VStack(spacing: 0) {
-      TopBar(title: currentTitle.isEmpty ? entry.title : currentTitle) {
+      TopBar(title: currentTitle.isEmpty ? entry.title : currentTitle, onBack: { nav.pop() }) {
         menu
       }
 
@@ -69,14 +77,13 @@ struct ReaderView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
-    .navigationBarHidden(true)
     // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
     .ignoresTopSafeAreaForTopBar()
     // 侧滑：正文渲染出来之后交给 JS（`reader.js` 的「侧滑返回」→ `onSwipeBack`）；
     // 加载中 / 错误页没有 WebView 也没有 JS，那边由原生手势接。
-    .enablesSwipeBack(when: payload == nil || errorText != nil)
-    .hidesTabBar()
+    // 注意本页在 `NavStackHost` 里被标为「不接原生侧滑」（`allowsInteractivePop`），
+    // 所以这里装的手势不会和栈级手势重复触发。
+    .enablesSwipeBack(when: payload == nil || errorText != nil) { nav.pop() }
     .overlay(alignment: .bottom) {
       if let toast {
         Text(toast)
@@ -90,52 +97,46 @@ struct ReaderView: View {
       }
     }
     .task(id: entry.docId) {
-      // 从目录/搜索进入新的根文档时重置历史，否则会跨文档串味
-      history.removeAll()
-
       let id = entry.docId
       currentDocId = id
       currentTitle = entry.title
       await load(docId: id, title: entry.title)
     }
     .onAppear {
-      // 先关闸门再记一笔：`markOpened` 会写阅读进度，而此刻 push 转场才刚开始。
-      // 阅读期间不需要（也不应该）刷新书架——用户看不到它，重绘只会把导航栈弹掉。
-      ReadingProgress.shared.readingAppeared()
       // 打开即记一笔，用来喂书架上的「继续阅读」。
-      // 直接调即可：`markOpened` 内部有发布闸门 + 转场延迟，不会让观察者在
-      // 转场中重绘（见该方法的注释）。
-      // 就地跳转（handleSiYuanLink）不走这里，那个路径在 load() 里自己记。
       ReadingProgress.shared.markOpened(docId: currentDocId ?? entry.docId)
-      sessionStart = Date()
+      if isTopPage { sessionStart = Date() }
+    }
+    .onChange(of: isTopPage) { top in
+      // 自绘栈里被盖住的页面收不到 `onDisappear`，所以「算不算在阅读」只看这个值。
+      if top {
+        sessionStart = Date()
+      } else {
+        closeSession()
+      }
     }
     .onDisappear {
-      if let sessionStart {
-        ReadingProgress.shared.addReadingTime(Int(Date().timeIntervalSince(sessionStart)))
-      }
-      sessionStart = nil
-      // 退出时才开闸门，攒下的统计在这次转场结束之后补发一次。
-      ReadingProgress.shared.readingDisappeared()
+      closeSession()
     }
+  }
+
+  /// 结掉当前阅读段（不足 3s 的段由 `addReadingTime` 自己丢弃）。
+  private func closeSession() {
+    if let sessionStart {
+      ReadingProgress.shared.addReadingTime(Int(Date().timeIntervalSince(sessionStart)))
+    }
+    sessionStart = nil
   }
 
   // MARK: - 子视图
 
-  /// 右上角菜单。以前是 `ToolbarItem`；顶栏自绘之后就是一个普通 `Menu`，
-  /// 内容不变（少了一个"系统栏位置"的变量）。
+  /// 右上角菜单。以前是 `ToolbarItem`；顶栏自绘之后就是一个普通 `Menu`。
+  ///
+  /// 以前这里还有一项「返回上一篇（N）」：那时文档间跳转是就地换正文，
+  /// 系统返回只会退回目录，所以得另给一个出口。现在每次跳转都是一个
+  /// 真页面，顶栏返回键 / 侧滑就是「上一篇」，这一项没存在的理由了。
   private var menu: some View {
     Menu {
-      // 文档内跳转是「就地换正文」，系统返回箭头只会退回目录，
-      // 所以这里单独提供阅读历史回退。
-      if !history.isEmpty {
-        Button {
-          goBackInHistory()
-        } label: {
-          Label("返回上一篇（\(history.count)）", systemImage: "chevron.backward")
-        }
-        Divider()
-      }
-
       Button {
         if let payload { UIPasteboard.general.string = payload.markdown }
         showToast("已复制 Markdown")
@@ -202,7 +203,7 @@ struct ReaderView: View {
           onSiYuanLink: handleSiYuanLink,
           onExternalLink: openExternal,
           onPullNext: { goToNext() },
-          onSwipeBack: { dismissReader() },
+          onSwipeBack: { nav.pop() },
           nextDoc: tailNextDoc,
           related: related
         )
@@ -234,12 +235,6 @@ struct ReaderView: View {
           Task { await load(docId: currentDocId ?? entry.docId) }
         }
         .buttonStyle(.borderedProminent)
-
-        // 跳转失败时旧正文还在，给一个明确的回退出口
-        if payload != nil, !history.isEmpty {
-          Button("返回上一篇") { goBackInHistory() }
-            .buttonStyle(.bordered)
-        }
       }
       .padding(.top, 4)
     }
@@ -304,14 +299,13 @@ struct ReaderView: View {
       }
       return
     }
-    Task {
-      await load(docId: next.docId, title: next.title, recordHistory: true)
-    }
+    // 真正 push 一页：转场、返回手势、滚动位置都由导航栈管。
+    nav.push(.reader(next))
   }
 
   // MARK: - 加载
 
-  private func load(docId: String, title: String? = nil, recordHistory: Bool = false) async {
+  private func load(docId: String, title: String? = nil) async {
     guard !docId.isEmpty else {
       errorText = "文档 ID 为空"
       isLoading = false
@@ -323,25 +317,18 @@ struct ReaderView: View {
 
     do {
       let loaded = try await state.loadDocument(docId: docId, fallbackTitle: title ?? entry.title)
-      if recordHistory, let previous = currentDocId, !previous.isEmpty, previous != docId {
-        history.append((id: previous, title: currentTitle))
-      }
       payload = loaded
       currentDocId = docId
       currentTitle = loaded.title.isEmpty ? (title ?? entry.title) : loaded.title
-      // 放在 `load` 里而不是各个调用点：就地跳转（handleSiYuanLink）、
-      // 阅读历史回退、点「下一篇」三条路径都会走这里，一处维护不会漏。
+      // 放在 `load` 里而不是各个调用点：`task(id:)` 与「重新加载」都会走这里。
       nextEntry = Self.nextEntry(after: docId)
       // 相关内容同理放在这里。先清空再算：
       // ① 不给上一篇的推荐留在新正文下面（错配比没有更糟）；
       // ② 它是全库相似度计算，可能要几十毫秒，不能挡着正文上屏。
       related = []
       scheduleRelated(for: docId)
-      // 就地跳转后当前文档变了，阅读进度必须跟上，否则「继续阅读」会指向刚才那篇。
-      // 此时闸门关着（阅读页在屏），这次写入不会发布——也不会把导航栈弹掉。
       ReadingProgress.shared.markOpened(docId: docId)
     } catch {
-      // 失败时保留 payload（便于「返回上一篇」），但 errorText 会让错误页优先显示
       errorText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
@@ -374,24 +361,6 @@ struct ReaderView: View {
     }
   }
 
-  /// 侧滑返回。
-  ///
-  /// 就地跳转（文档内链接 / 「下一篇」）会让同一个 `ReaderView` 换正文而不改
-  /// 导航栈。这时侧滑的直觉是「回到刚才那篇」，不是「退出阅读页」——
-  /// 和右上角菜单里的「返回上一篇」保持一致。没有历史时才真的退出。
-  private func dismissReader() {
-    if !history.isEmpty {
-      goBackInHistory()
-    } else {
-      dismiss()
-    }
-  }
-
-  private func goBackInHistory() {
-    guard let last = history.popLast() else { return }
-    Task { await load(docId: last.id, title: last.title, recordHistory: false) }
-  }
-
   // MARK: - 链接
 
   /// 处理 `siyuan://blocks/<id>` 形式的思源内部链接
@@ -410,7 +379,8 @@ struct ReaderView: View {
           showToast("目标就在当前文档内")
           return
         }
-        await load(docId: docId, recordHistory: true)
+        // 跳过去是一个新页面，标题先用占位：真正的标题在加载完后由 `load` 覆盖。
+        nav.push(.reader(ReaderEntry(docId: docId, title: "加载中…")))
       } catch {
         showToast("跳转失败：\(error.localizedDescription)")
       }

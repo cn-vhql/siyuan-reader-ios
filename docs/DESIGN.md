@@ -5,7 +5,7 @@
 > 第 11 节是调研修正，第 **12** 节是最终采用的「书架即封面」方案。
 > 全文带 ✅ 的平台行为，都是在本地 SiYuan 3.6.1 内核上用真实请求验过的，不是看文档推的。
 >
-> 版本状态（2026-12-15）：§12 的代码全部落地（书架/扉页/目录/我/搜索 五页），
+> 版本状态（2026-12-16）：导航容器已换为自绘栈（§12.13），系统 `NavigationView` 退出主流程。
 > 本机无 Swift 工具链，渲染效果待 CI 出包后在真机确认。
 
 ---
@@ -19,6 +19,7 @@
 | 哪些章节还有效？ | §11（调研结论）、**§12（当前方案）**、附录（内核实测数据） |
 | 哪些章节已废？ | §1–§9（笔记列表 + 可写编辑器，代码已删，仅存档论证）、§10（已无待定项） |
 | 想加回笔记列表怎么办？ | 读 §13 的废弃理由与实测记录，别重走一遍 |
+| 导航栈是什么？ | 自绘的 `NavRouter`（`Views/NavStack.swift`），全 App 一个栈、页数上限 6，见 §12.13 |
 
 ---
 
@@ -1099,7 +1100,7 @@ XCUITest 验证：模拟器（iPhone 17 / iOS 27.3）从扉页、阅读页各自
 
 ---
 
-#### 文档切换被建模成了「刷新当前页」（2026-12-16 分析，**待拍板**）
+#### 文档切换被建模成了「刷新当前页」（2026-12-16 分析，**已由 §12.13 解决**）
 
 真机反馈：「从相关内容返回原文档时，没有返回动效」。
 
@@ -1135,7 +1136,7 @@ reader.js:431  postNative({type:'siyuanLink', href})
 
 纯 workaround 代码约 **550 行**，解释注释还有七八百行，占 7286 行的 18%。数值不算灾难，但它们全是**承重墙**，且无法用外部文档验证。
 
-##### 三条路线（待用户拍板，尚无结论）
+##### 三条路线（已拍板：选 A，见 §12.13）
 
 | | A 自绘导航栈 | B 迁 Flutter | C 提最低版本到 iOS 16 换 `NavigationStack` |
 |---|---|---|---|
@@ -1150,6 +1151,46 @@ reader.js:431  postNative({type:'siyuanLink', href})
 **Flutter 的实话**：它确实从根上解决（没有 iOS 15 遗留容器，`CupertinoPageRoute` 的侧滑可覆盖任意内容含 WebView），但为了一个能跑、单用途、7k 行的只读阅读器重写一遍，用的是「换掉整个平台」去避免「不用 `NavigationView`」——而后者只要 250 行。
 
 **决定权在「真机能不能升到 iOS 16+」**：能升则 C 最便宜（半天），不能升则 A。
+
+---
+
+### 12.13 选定 A：自绘导航栈（2026-12-16 落地）
+
+**触发条件已经明确**：真机是 iOS 15.7，升不到 16。C（`NavigationStack`）出局，B（Flutter）为一个 7k 行只读客户端换平台不划算，于是选 A。
+
+#### 改了什么
+
+新增 `SiYuanReader/Views/NavStack.swift`（409 行），删掉三个 workaround 文件共 362 行：`Theme/TabBarState.swift`（158）、`Views/PushDestination.swift`（99）、`Views/ReadingProgressVisibility.swift`（105）。净减约 110 行代码，**外加约 700 行解释注释**。
+
+| 组件 | 职责 |
+|---|---|
+| `enum AppRoute` | 全 App 唯一的导航目标：`.search` / `.detail(Book)` / `.chapters(bookId:notebookName:)` / `.reader(ReaderEntry)` |
+| `struct NavPage` | 栈里的一页，带独立 `UUID` 身份。**不能**用 `route` 做 `id`：同一篇文档可以 push 两次（A→B→又点回 A），按 route 去重会把两页并成一页，「返回」跳两层 |
+| `final class NavRouter` | `@Published pages: [NavPage]` + `push/pop/popWithoutAnimation/popToRoot`。`maxDepth = 6`，超了丢**最老的**一页（根页保留）：每次 push 阅读页都是一个新 `WKWebView`，而「相关内容 → 相关内容」天然无界 |
+| `struct NavActions` + `EnvironmentValues.nav` | 只暴露三个动词，不暴露 `pages`——页面读不到栈的形状，就不可能写出「按深度做布局」这种逻辑 |
+| `EnvironmentValues.isTopPage` | 自绘栈的代价：被盖住的页面**收不到 `onDisappear`**。凡是以「用户真的在看」为前提的逻辑（阅读计时、统计刷新）都要多问这一句 |
+| `NavStackHost<Destination, Root>` | 根页 + `overlay` 里的页面层。`overlay` 不参与根页尺寸计算，所以页面即使 `.ignoresSafeArea()` 铺满屏，也不会把书架/我撑成全屏框（§12.11 那个连环坑） |
+
+转场：插入/移除用 `.transition(.offset(x: 宽))`（新页从右边缘滑入、出栈滑回），下层位移由 `.animation(_:value: pages.count)` 带动（`parallax = 0.22`）。曲线一律 `easeOut` 不用 `spring`：iOS 15 的弹簧被打断会留下没收敛的尾部偏移。侧滑是 `DragGesture` **实时跟手**（起点 ≤28pt、横向压过纵向），松手按「过 1/3 屏宽」或 `predictedEnd` 过 0.6 屏宽判定完成，完成时先动画滑到 1 再 `popWithoutAnimation()` 无动效出栈。
+
+**页面不销毁**是关键：返回时上一页的 `WKWebView` 还在原地，滚动位置、Mermaid 已渲染的 SVG、KaTeX 字体度量全留着。§12.12 末尾那条「文档切换被建模成刷新当前页」就此消解——文档内链接 / 「下一篇」现在是 `nav.push(.reader(...))`，是真的导航。
+
+#### 顺带删掉的东西
+
+- `ReadingProgress` 的发布闸门（`visibleObservers` / `readingDepth` / `needsRefresh` / `publishDelay`）：栈深 ≥3 弹页的前提没了，`markOpened` / `addReadingTime` 直接 `refresh()`。
+- `TabBarState` 身份集合：底部栏显隐只看 `router.isAtRoot`，不再有「谁申请隐藏了」和「被 pop 的页面 `onDisappear` 来不来得及」。
+- `PushDestination` / `PushContent`：没有 `NavigationLink` 了，链接身份漂移无从谈起。
+- 每页的 `.navigationBarHidden(true)` / `.navigationViewStyle(.stack)` / `.hidesTabBar()` / `.tracksReadingProgress()`：这些修饰符随 `NavigationView` 一起消失。
+
+`LoginView` 与 `SettingsView` 里的 `NavigationView` **保留**：它们是 sheet 的独立展示上下文，不属于这条栈；`TopBar` 的 `onBack` 为 nil 时退回 `dismiss`，正好覆盖那两个场景。
+
+#### 仍然保留的一处系统依赖
+
+`WindowSafeArea` + 每页 `.ignoresTopSafeAreaForTopBar()` + `TopBarArea` 按屏幕真值补留白。理论上「同栈两个 `NavigationView` → 子页 top safe area 报 0」的前提也没了，但这条链路已经实测正确、且与导航容器无关（读的是 window），**不动它**：一次只改一个变量，否则真出问题分不清是谁的锅。
+
+#### 验证状态
+
+本机（Linux）没有 `swiftc`/`xcodegen`/`xcodebuild`，`scripts/typecheck.sh`（macOS only）跑不了。落地后做了静态核查：全仓无 `TabBarState|tracksReadingProgress|isTabActive|pushDestination|hidesTabBar|NavigationLink` 残留引用、花括号/圆括号配平、每个用 `nav` 的页面都声明了 `@Environment(\.nav)`。真实编译靠 CI（macos-15）。**真机待手测**：深栈不再弹回、侧滑只退一层、文档跳转有转场且保留滚动位置、切 tab 后顶部留白正常。
 
 ---
 

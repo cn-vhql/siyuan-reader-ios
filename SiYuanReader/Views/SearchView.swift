@@ -4,10 +4,11 @@ import SwiftUI
 ///
 /// 从书架顶部的搜索框 push 进来（不是 sheet）：这样搜索结果点进去后，
 /// 返回按钮的语义是「回到搜索结果」而不是「关掉搜索」，符合用户预期。
-/// 所以这里**不能再包一层 `NavigationView`**，否则会与宿主的导航合并出双导航栏。
 @MainActor
 struct SearchView: View {
   @EnvironmentObject private var state: AppState
+  /// 导航动作：push 到阅读页。
+  @Environment(\.nav) private var nav
 
   @State private var keyword = ""
   @State private var blocks: [SearchBlock] = []
@@ -21,14 +22,11 @@ struct SearchView: View {
   /// 每次发起新搜索都递增；回来的结果只有在代数匹配时才落地，
   /// 否则「快速改关键词」会让先发后至的旧结果覆盖新结果。
   @State private var searchToken = 0
-  /// 同样的恒定链接：结果行在 `List` 里，点进阅读页后 `onAppear` 写阅读进度
-  /// 会让 `List` 重绘，`NavigationLink` 身份一变就被弹回搜索页（问题 #4）。
-  @State private var route: ReaderEntry?
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
-      TopBar(title: "搜索")
+      TopBar(title: "搜索", onBack: { nav.pop() })
 
       // `searchBar` 自带左右边距（它是从旧结构搬过来的），这里不再叠一层。
       searchBar
@@ -68,7 +66,7 @@ struct SearchView: View {
             ForEach(blocks) { block in
               Button {
                 focused = false
-                route = ReaderEntry(docId: block.documentId, title: block.displayTitle)
+                nav.push(.reader(ReaderEntry(docId: block.documentId, title: block.displayTitle)))
               } label: {
                 resultRow(block)
               }
@@ -103,13 +101,6 @@ struct SearchView: View {
     .background(Palette.canvas.ignoresSafeArea())
     // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
     .ignoresTopSafeAreaForTopBar()
-    .pushDestination($route) { entry in
-      ReaderView(entry: entry)
-    }
-    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
-    .navigationBarHidden(true)
-    .enablesSwipeBack()
-    .hidesTabBar()
     // 进来直接唤起键盘：用户点搜索框就是为了打字，多一次点击没有理由
     .onAppear { focused = true }
   }

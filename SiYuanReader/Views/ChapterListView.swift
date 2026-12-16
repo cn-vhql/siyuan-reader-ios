@@ -18,17 +18,17 @@ import SwiftUI
 ///
 /// ## 为什么不持 `ShelfStore`
 ///
-/// 本页位于全 App 最深的一条导航栈上：书架 → 扉页 → 目录 → 正文（4 层）。
-/// iOS 15 的 `NavigationView` 在栈深 ≥3 时，**任意一层因 `@Published` 重绘，
-/// 就会把上面几层一起弹掉**。本页只需要一份 `root` 树快照（`toc()` 只读它），
-/// 所以要了 `store` 也用不上：删掉它，等于拆掉一条不需要的重绘通道。
+/// 本页只需要一份 `root` 树快照（`toc()` 只读它），要了 `store` 也用不上：
+/// 删掉它，等于拆掉一条不需要的重绘通道。以前这条规矩还有一层「重绘会弹页」
+/// 的理由（iOS 15 `NavigationView` 的老毛病），现在导航栈是自绘的，
+/// 重绘不再影响栈——但「只拿自己需要的状态」本身依旧是对的。
 @MainActor
 struct ChapterListView: View {
   let root: ShelfNode?
   let notebookName: String
 
-  /// 恒定 push 链接（目录行在 List 里，理由同 `PushDestination` 的注释）
-  @State private var route: ReaderEntry?
+  /// 导航动作（`NavStack.swift`）。
+  @Environment(\.nav) private var nav
 
   private var entries: [ShelfNode.TocItem] { root?.toc() ?? [] }
 
@@ -39,7 +39,7 @@ struct ChapterListView: View {
     // 背景用 `.background()`，不用 ZStack 兄弟节点——理由同 `ShelfView`。
     // 顶栏自绘（`TopBar`），系统 `UINavigationBar` 不参与布局，理由见 `TopBar` 的注释。
     VStack(spacing: 0) {
-      TopBar(title: root?.title ?? notebookName)
+      TopBar(title: root?.title ?? notebookName, onBack: { nav.pop() })
 
       Group {
         if root == nil {
@@ -58,7 +58,7 @@ struct ChapterListView: View {
                 ? AnyView(volumeRow(entry.node, depth: entry.depth))
                 : AnyView(
                     Button {
-                      route = ReaderEntry(docId: entry.node.id, title: entry.node.title)
+                      nav.push(.reader(ReaderEntry(docId: entry.node.id, title: entry.node.title)))
                     } label: {
                       row(number: entry.number ?? 0, node: entry.node, depth: entry.depth)
                     }
@@ -79,15 +79,6 @@ struct ChapterListView: View {
     .background(Palette.canvas.ignoresSafeArea())
     // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
     .ignoresTopSafeAreaForTopBar()
-    .pushDestination($route) { entry in
-      ReaderView(entry: entry)
-    }
-    // 栈内每一层都不要系统导航栏，理由见 `TopBar` 的注释（§12.12）。
-    .navigationBarHidden(true)
-    .enablesSwipeBack()
-    // 进到扉页起就收掉底部 tab：从这里往下全是「阅读」上下文，
-    // 底部书架/我 两个 tab 在这条路径上没有任何意义，反而是误触源。
-    .hidesTabBar()
   }
 
   // MARK: - 行

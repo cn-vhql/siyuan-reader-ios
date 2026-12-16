@@ -10,14 +10,10 @@ struct BookDetailView: View {
   let book: Book
   @ObservedObject var store: ShelfStore
   @StateObject private var progress = ReadingProgress.shared
-  /// 扉页上到处都是 push（继续阅读 / 从第一章 / 目录 / 预览行），
-  /// 全部走一个恒定链接——扉页也观察 `progress`，重绘同样会弹掉临时链接。
-  @State private var route: DetailRoute?
-
-  enum DetailRoute: Hashable {
-    case reader(docId: String, title: String)
-    case chapters
-  }
+  /// 导航动作。扉页上到处都是 push（继续阅读 / 从第一章 / 目录 / 预览行），
+  /// 全部交给全 App 唯一的 `NavRouter`（之前是本页一个 `@State route` +
+  /// 隐藏 `NavigationLink`，那是为了躲 iOS 15 会弹页的 bug，现在不必要了）。
+  @Environment(\.nav) private var nav
 
   private var node: ShelfNode? { store.node(for: book.id) }
 
@@ -55,7 +51,7 @@ struct BookDetailView: View {
     // `.navigationBarHidden(false)`：系统 `UINavigationBar` 彻底不参与布局，
     // 也就不存在「iOS 15 把它摆到状态栏下面」那个问题（§12.12）。
     VStack(spacing: 0) {
-      TopBar(title: book.notebookName)
+      TopBar(title: book.notebookName, onBack: { nav.pop() })
 
       ScrollView {
         VStack(spacing: 0) {
@@ -89,23 +85,11 @@ struct BookDetailView: View {
     // 顶部交给 `TopBarArea` 按屏幕真值补（本页忽略系统 top，理由见
     // `ignoresTopSafeAreaForTopBar` 的注释）。
     .ignoresTopSafeAreaForTopBar()
-    .pushDestination($route) { route in
-      switch route {
-      case let .reader(docId, title):
-        ReaderView(entry: ReaderEntry(docId: docId, title: title))
-      case .chapters:
-        ChapterListView(root: node, notebookName: book.notebookName)
-      }
-    }
-    // 整栈都不显示系统导航栏：一旦某一层要它，iOS 15 就会把它摆到
-    // 状态栏下面（§12.12）。
-    .navigationBarHidden(true)
-    .enablesSwipeBack()
-    // 扉页就是一个阅读上下文。tab 栏在这一层没有用处，只会占掉底部的书名空间。
-    .hidesTabBar()
-    // 登记为 `ReadingProgress` 观察者。本页被目录盖住时关掉发布闸门，
-    // 否则阅读进度一发布，iOS 15 就会把上层页面弹掉。
-    .tracksReadingProgress()
+  }
+
+  /// 打开一篇正文。
+  private func openChapter(_ node: ShelfNode) {
+    nav.push(.reader(ReaderEntry(docId: node.id, title: node.title)))
   }
 
   // MARK: - 封面
@@ -146,7 +130,7 @@ struct BookDetailView: View {
     if let lastChapter, let index = chapterIndex, index > 1 {
       VStack(spacing: 10) {
         Button {
-          route = .reader(docId: lastChapter.id, title: lastChapter.title)
+          openChapter(lastChapter)
         } label: {
           PrimaryButtonLabel(title: "继续阅读 · 第 \(index) 章")
         }
@@ -154,7 +138,7 @@ struct BookDetailView: View {
 
         if let firstChapter {
           Button {
-            route = .reader(docId: firstChapter.id, title: firstChapter.title)
+            openChapter(firstChapter)
           } label: {
             Text("从第一章开始")
               .font(Typo.caption)
@@ -165,7 +149,7 @@ struct BookDetailView: View {
       }
     } else if let firstChapter {
       Button {
-        route = .reader(docId: firstChapter.id, title: firstChapter.title)
+        openChapter(firstChapter)
       } label: {
         PrimaryButtonLabel(title: book.chapterCount > 0 ? "开始阅读" : "打开")
       }
@@ -173,7 +157,7 @@ struct BookDetailView: View {
     } else {
       // 没有子文档的书（散篇被误当书的情况）：直接读自己
       Button {
-        route = .reader(docId: book.id, title: book.title)
+        nav.push(.reader(ReaderEntry(docId: book.id, title: book.title)))
       } label: {
         PrimaryButtonLabel(title: "打开")
       }
@@ -183,7 +167,7 @@ struct BookDetailView: View {
 
   private var secondaryActions: some View {
     Button {
-      route = .chapters
+      nav.push(.chapters(bookId: book.id, notebookName: book.notebookName))
     } label: {
       WideButton("目录", trailingText: book.subtitle) {}
         .allowsHitTesting(false)
@@ -221,7 +205,7 @@ struct BookDetailView: View {
               VolumeRow(node: entry.node, depth: entry.depth)
             } else {
               Button {
-                route = .reader(docId: entry.node.id, title: entry.node.title)
+                openChapter(entry.node)
               } label: {
                 // 编号来自 `toc()`，与「读至第 N 章」同一个来源，
                 // 所以点第 3 行进去，扉页上写的就一定是「第 3 章」。

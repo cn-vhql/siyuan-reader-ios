@@ -75,8 +75,6 @@ final class AppState: ObservableObject {
     // 单例书架活过 signOut，必须显式清：否则下一个服务器登录后，
     // 阅读页会拿上一个库的树算「下一篇」，跳到一个不存在的文档 id。
     ShelfStore.shared.reset()
-    // 底部栏的隐藏计数也可能带着上一个会话的残留，一并清掉。
-    TabBarState.shared.reset()
   }
 
   // MARK: - 数据加载

@@ -23,19 +23,13 @@ struct ShelfView: View {
   /// （看「AI与技术里今天动过的」）。用 `.today + notebookId` 表达比再开一个
   /// 布尔量清楚：chip 只是一组互斥的入口，底层条件只有一个。
   @State private var filter: ShelfFilter = .all
-  /// 统一的 push 目标。
+  /// 导航动作（push / pop）。
   ///
-  /// 不用「每个格子一个 NavigationLink」：那样链接会跟着 LazyVGrid 一起被回收，
-  /// 书架一重绘就有部分书闪退（iOS 15 的已知行为，详见 `PushDestination` 的注释）。
-  /// 改成「格子只发按钮事件 → 根视图一个恒定链接」，路径就稳了。
-  @State private var route: ShelfRoute?
+  /// 以前本页持一个 `@State route: ShelfRoute?` + 隐藏 `NavigationLink`。
+  /// 自绘导航栈之后 push 只是一个全局动作：格子里的按钮直接
+  /// `nav.push(.detail(book))`，不需要中转状态，也就没有「链接身份被懒容器回收」。
+  @Environment(\.nav) private var nav
   @State private var showSettings = false
-
-  /// 一次 push 能去的地方。
-  enum ShelfRoute: Hashable {
-    case book(Book)
-    case search
-  }
 
   /// 未筛选时每个笔记本分区的排布。三种轮换使用。
   enum SectionLayout {
@@ -121,136 +115,104 @@ struct ShelfView: View {
   }
 
   var body: some View {
-    NavigationView {
-      // **不要把这层背景写成 ZStack 的兄弟节点。**
-      //
-      // 之前是 `ZStack { Palette.canvas.ignoresSafeArea(); ScrollView { … } }`，
-      // 结果顶部搜索栏被顶进状态栏。原因是 SwiftUI 的安全区传播规则：
-      // ZStack 的尺寸取所有子视图的并集，一个子视图 `.ignoresSafeArea()`
-      // 之后自身撑满全屏，ZStack 跟着变成全屏框，于是兄弟节点 ScrollView
-      // 被提议到「不含安全区余量」的框里——挂在它上面的 `safeAreaInset`
-      // 自然就贴到屏幕最上沿，钻进状态栏底下。
-      //
-      // 官方 Field Guide 的说法是「For more complicated hierarchies, it matters
-      // a lot where you apply the ignoresSafeArea modifier」：加在容器上，整层
-      // 撑出去；加在单个视图上，那个视图自己撑出去。但「加在 ZStack 的子视图上」
-      // 属于两者之间——它撑出去的同时把容器也带大了，兄弟节点跟着吃亏。
-      //
-      // 改法：背景**不进布局**。`.background()` 是修饰符，只画在背后、不参与
-      // 兄弟布局，安全区原样传给内容。
-      //
-      // 顶部交给自绘的顶部栏
-      //
-      // 这一页曾用过 `safeAreaInset(edge: .top)`，也用过「量安全区只补差额」，
-      // 都治不好 iOS 15 上「导航栏钻进状态栏」——因为根因不在本页，而在
-      // `UINavigationBar` 被导航控制器摆到了 y = 0（详见 `TopBar` 的注释）。
-      // 现在本页与 push 出来的每一层共用同一套顶部处理（本页用不带标题的
-      // `TopBarArea`，因为顶行是搜索框而不是标题栏）。
-      //
-      // 顶部留白归 `TopBarArea`：它按 `WindowSafeArea.topInset`（屏幕真值）自己补，
-      // 本页只负责忽略系统 top（`.ignoresTopSafeAreaForTopBar()`，下文），
-      // 两边配套。切 tab 时 iOS 15 会把本页 top safe area 报成 0，而屏幕真值不会变。
-      //
-      // 底部不需要量：栏是 `MainView` 的 `overlay`，不参与本页布局，
-      // 所以内容区恒结束在安全区边界，缺的正好是栏体 49pt
-      // （家指示条那段安全区本身已经让出来了）。写常量没有任何「猜」的成分。
-      let bottomDeficit = Metric.tabBarHeight
+    // **不要把这层背景写成 ZStack 的兄弟节点。**
+    //
+    // 之前是 `ZStack { Palette.canvas.ignoresSafeArea(); ScrollView { … } }`，
+    // 结果顶部搜索栏被顶进状态栏。原因是 SwiftUI 的安全区传播规则：
+    // ZStack 的尺寸取所有子视图的并集，一个子视图 `.ignoresSafeArea()`
+    // 之后自身撑满全屏，ZStack 跟着变成全屏框，于是兄弟节点 ScrollView
+    // 被提议到「不含安全区余量」的框里——挂在它上面的 `safeAreaInset`
+    // 自然就贴到屏幕最上沿，钻进状态栏底下。
+    //
+    // 官方 Field Guide 的说法是「For more complicated hierarchies, it matters
+    // a lot where you apply the ignoresSafeArea modifier」：加在容器上，整层
+    // 撑出去；加在单个视图上，那个视图自己撑出去。但「加在 ZStack 的子视图上」
+    // 属于两者之间——它撑出去的同时把容器也带大了，兄弟节点跟着吃亏。
+    //
+    // 改法：背景**不进布局**。`.background()` 是修饰符，只画在背后、不参与
+    // 兄弟布局，安全区原样传给内容。
+    //
+    // 顶部交给自绘的顶部栏
+    //
+    // 这一页曾用过 `safeAreaInset(edge: .top)`，也用过「量安全区只补差额」，
+    // 都治不好 iOS 15 上「导航栏钻进状态栏」——因为根因不在本页，而在
+    // `UINavigationBar` 被导航控制器摆到了 y = 0（详见 `TopBar` 的注释）。
+    // 现在本页与 push 出来的每一层共用同一套顶部处理（本页用不带标题的
+    // `TopBarArea`，因为顶行是搜索框而不是标题栏）。
+    //
+    // 顶部留白归 `TopBarArea`：它按 `WindowSafeArea.topInset`（屏幕真值）自己补，
+    // 本页只负责忽略系统 top（`.ignoresTopSafeAreaForTopBar()`，下文），
+    // 两边配套。切 tab 时 iOS 15 会把本页 top safe area 报成 0，而屏幕真值不会变。
+    //
+    // 底部不需要量：栏是 `MainView` 的 `overlay`，不参与本页布局，
+    // 所以内容区恒结束在安全区边界，缺的正好是栏体 49pt
+    // （家指示条那段安全区本身已经让出来了）。写常量没有任何「猜」的成分。
+    let bottomDeficit = Metric.tabBarHeight
 
-      VStack(spacing: 0) {
-        TopBarArea {
-          header
-            .padding(.vertical, 8)
-        }
+    VStack(spacing: 0) {
+      TopBarArea {
+        header
+          .padding(.vertical, 8)
+      }
 
-        ScrollView {
-          // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
-          // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
-          // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
-          // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
-          // 懒加载交给每个分区内部的 LazyVGrid。
-          VStack(alignment: .leading, spacing: 0) {
-            chipRow
-            statCards
-            // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
-            //
-            // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
-            // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
-            // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
-            // 推荐就是在抢位置。
-            if filter == .all {
-              recommendation
-            }
-            shelves
+      ScrollView {
+        // 外层**不能**用 LazyVStack：iOS 15 的 LazyVStack 嵌套 LazyVGrid（懒容器套懒容器、
+        // 子视图又高）时内容高度/视口会算错，整屏内容消失变白，必须继续滚动很久才恢复
+        // （系统 bug，见 rdar://FB9747151「LazyVStack + ScrollView blank issue」）。
+        // 外层只有几个固定的块，用非懒 VStack 没有性能问题；
+        // 懒加载交给每个分区内部的 LazyVGrid。
+        VStack(alignment: .leading, spacing: 0) {
+          chipRow
+          statCards
+          // 选了任何筛选（笔记本 / 今日）就把推荐位收起来。
+          //
+          // 推荐是「给你随便看看」的入口，而 chip 是「我要找某一类」的意图。
+          // 两者同时在场时，筛选后的第一屏还被一张无关的推荐卡占着，
+          // 用户得先划过去才看到他刚点的那个本子——筛选一旦发生，
+          // 推荐就是在抢位置。
+          if filter == .all {
+            recommendation
           }
-          // 末尾这一段是真让位，不是审美：最后一个分区的「查看全部」就在
-          // 内容底部，不让出来就被底部栏压住（§12.11）。
-          .padding(.bottom, 24 + bottomDeficit)
-          // 量内容宽度给混排用。挂在 background 上不参与布局，
-          // 也不会影响 ScrollView 的滚动行为。
-          .background(
-            GeometryReader { geo in
-              Color.clear.preference(key: WidthKey.self, value: geo.size.width)
-            }
-          )
+          shelves
         }
-        // 搜索/设置那一行在 VStack 里、滚动区外面，所以永远钉在顶部不动。
-        // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面。
-        // `refreshable` 仍然挂在 ScrollView 上，下拉手势不受影响。
-        .refreshable { await pullToRefresh() }
-        .onPreferenceChange(WidthKey.self) { width in
-          // 只在真正变化时写，避免滚动过程中反复触发状态更新。
-          if abs(width - contentWidth) > 0.5 { contentWidth = width }
-        }
-      }
-      // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
-      .background(Palette.canvas.ignoresSafeArea())
-      // 顶部不再问系统「你让了多少」：本页自己忽略 top，由 `TopBarArea`
-      // 按屏幕真值补回（理由见 `ignoresTopSafeAreaForTopBar` 的注释）：
-      // 切 tab 后 iOS 15 会把这里的 top safe area 算成 0，而按屏幕真值补
-      // 就不受影响。
-      .ignoresTopSafeAreaForTopBar()
-      // 所有 push 都走这一个恒定链接，挂在 background 上不参与懒回收。
-      // 搜索也走 push 而不是 sheet：点进结果后返回，应该回到「搜索结果」，
-      // 而不是把结果一并丢掉。设置仍是 sheet——那是个做完就关的任务。
-      .pushDestination($route) { route in
-        switch route {
-        case .search:
-          SearchView().environmentObject(state)
-        case let .book(book):
-          if book.kind == .book {
-            BookDetailView(book: book, store: store)
-          } else {
-            ReaderView(entry: ReaderEntry(docId: book.id, title: book.title))
+        // 末尾这一段是真让位，不是审美：最后一个分区的「查看全部」就在
+        // 内容底部，不让出来就被底部栏压住（§12.11）。
+        .padding(.bottom, 24 + bottomDeficit)
+        // 量内容宽度给混排用。挂在 background 上不参与布局，
+        // 也不会影响 ScrollView 的滚动行为。
+        .background(
+          GeometryReader { geo in
+            Color.clear.preference(key: WidthKey.self, value: geo.size.width)
           }
-        }
+        )
       }
-      .navigationBarHidden(true)
-      .navigationViewStyle(.stack)
-      .sheet(isPresented: $showSettings) {
-        SettingsView().environmentObject(state)
+      // 搜索/设置那一行在 VStack 里、滚动区外面，所以永远钉在顶部不动。
+      // 之前它在 ScrollView 里面，滚动时整行跟着走，最后滑到状态栏下面。
+      // `refreshable` 仍然挂在 ScrollView 上，下拉手势不受影响。
+      .refreshable { await pullToRefresh() }
+      .onPreferenceChange(WidthKey.self) { width in
+        // 只在真正变化时写，避免滚动过程中反复触发状态更新。
+        if abs(width - contentWidth) > 0.5 { contentWidth = width }
       }
-      // 登记为 `ReadingProgress` 观察者：本页被 push 盖住时关掉发布闸门。
-      // 不登记的话，扉页/目录压在下面重绘会把上面两层导航一起弹掉（见
-      // `tracksReadingProgress` 的注释）。
-      .tracksReadingProgress()
-      // 回到根（计数器变 nil）就立刻把底部栏拍回可见。
-      //
-      // 不再依赖「被 pop 的页面会在转场前收到 onDisappear」那个假设——
-      // iOS 15 的 `NavigationView` 会把它推到转场之后，而底部栏的恢复
-      // 又等一个延迟，两层叠起来就是用户看到的「返回书架后 tab 过几秒才出来」。
-      // `route` 由 `PushDestination` 的 `isActive` set 闭包写入，与转场无关。
-      .onChange(of: route) { newValue in
-        if newValue == nil { TabBarState.shared.showAllImmediately() }
-      }
-      .task { await reload() }
     }
+    // 画布色铺满全屏（含状态栏与家指示条区域），但不参与布局。
+    .background(Palette.canvas.ignoresSafeArea())
+    // 顶部不再问系统「你让了多少」：本页自己忽略 top，由 `TopBarArea`
+    // 按屏幕真值补回（理由见 `ignoresTopSafeAreaForTopBar` 的注释）：
+    // 切 tab 后 iOS 15 会把这里的 top safe area 算成 0，而按屏幕真值补
+    // 就不受影响。
+    .ignoresTopSafeAreaForTopBar()
+    .sheet(isPresented: $showSettings) {
+      SettingsView().environmentObject(state)
+    }
+    .task { await reload() }
   }
 
   // MARK: - 头部
 
   private var header: some View {
     HStack(spacing: 10) {
-      ShelfSearchField(placeholder: "搜索文档、标签…") { route = .search }
+      ShelfSearchField(placeholder: "搜索文档、标签…") { nav.push(.search) }
       Button { showSettings = true } label: {
         Image(systemName: "text.justify")
           .font(.system(size: 17, weight: .medium))
@@ -320,7 +282,7 @@ struct ShelfView: View {
 
         if let book = continueBook {
           Button {
-            route = .book(book)
+            nav.push(book.kind == .book ? .detail(book) : .reader(ReaderEntry(docId: book.id, title: book.title)))
           } label: {
             ContinueCard(book: book)
           }
@@ -390,7 +352,7 @@ struct ShelfView: View {
         ) {
           ForEach(rec.items) { item in
             Button {
-              route = .book(item.book)
+              open(item.book)
             } label: {
               // 推荐理由作为 `note` 传给 `BookCell`：与书架格子同一个组件，
               // 只是把底下的「更新 11月16日」换成一句推荐理由。
@@ -534,7 +496,7 @@ struct ShelfView: View {
                   books: Array(items.prefix(5)),
                   availableWidth: contentWidth - Metric.gridMargin * 2
                 ) { book in
-                  route = .book(book)
+                  open(book)
                 }
                 .padding(.horizontal, Metric.gridMargin)
               } else {
@@ -560,12 +522,19 @@ struct ShelfView: View {
     }
   }
 
-
+  /// 打开一本书。
+  ///
+  /// 书籍进扉页，普通文档直接进阅读页（与书架格子的行为一致）。
+  /// 四种排布（推荐卡、混排、网格、横滑）都走这一个入口，
+  /// 免得哪天路由表改了还得满文件找调用点。
+  private func open(_ book: Book) {
+    nav.push(book.kind == .book ? .detail(book) : .reader(ReaderEntry(docId: book.id, title: book.title)))
+  }
 
   /// 网格模式下的一个格子（筛选到单个笔记本时用）。
   private func gridItem(_ book: Book) -> some View {
     Button {
-      route = .book(book)
+      open(book)
     } label: {
       BookCell(book: book)
     }
@@ -578,7 +547,7 @@ struct ShelfView: View {
   /// 在横滑的 HStack 里没有父级定宽，会退化成「内容宽度」导致整排宽度乱跳。
   private func shelfStripItem(_ book: Book) -> some View {
     Button {
-      route = .book(book)
+      open(book)
     } label: {
       VStack(alignment: .leading, spacing: 6) {
         BookCover(book: book)

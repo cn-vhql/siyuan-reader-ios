@@ -22,62 +22,92 @@ import SwiftUI
 ///
 /// 结论：**不跟系统 tab bar 搏斗，自己画一条（`AppTabBar`）。**
 /// 颜色由我们填，所以永远不会半透明；它是本视图里的一层，
-/// 可见性只是一个标志位（`TabBarState`），所以 push 之后该走就走，
-/// 而且不改任何布局——不会触发那个弹回。
+/// 可见性只看导航栈深度（`router.isAtRoot`），所以 push 之后该走就走。
+///
+/// ## 自绘导航栈（2026-12-16 重建）
+///
+/// 以前 push 出来的页面各自包一层 `NavigationView`，而 iOS 15 的那套容器在
+/// 栈深 ≥3 时会因为任意一层重绘而把上面几层弹掉。现在整个 App 只有
+/// **一个** `NavRouter`，所有页面都是 `NavStackHost` 里的层（`Views/NavStack.swift`），
+/// 两个 tab 只是这个栈的**根页**的内容。
+///
+/// 这也让底部栏的显隐变成一件平凡的事：栈空就是根页，根页就该显示栏。
+/// 不再需要 `TabBarState` 那套「谁申请隐藏了」的身份集合，也不再需要
+/// 「被 pop 的页面 onDisappear 会不会来得太晚」这类假设。
 @MainActor
 struct MainView: View {
   /// 当前 tab。两个 tab 的内容都常驻（`opacity` 切换而不是 `if`），
   /// 与系统 `TabView` 的行为对齐：切走再切回来，滚动位置和筛选状态都还在。
   @State private var selection: MainTab = .shelf
+  /// 全 App 唯一的一个导航栈。
+  @StateObject private var router = NavRouter()
+  /// 目的地里要给每页注入 `AppState`（`SearchView` / `ReaderView` 读 `state`）。
+  @EnvironmentObject private var state: AppState
 
   var body: some View {
-    ZStack {
-      ShelfView()
-        .opacity(selection == .shelf ? 1 : 0)
-        .allowsHitTesting(selection == .shelf)
-        .accessibilityHidden(selection != .shelf)
-        // 看不见的那一页收不到 `onDisappear`，靠这个值补上「我不在台上」的事实。
-        .environment(\.isTabActive, selection == .shelf)
+    NavStackHost(router: router, allowsInteractivePop: Self.allowsInteractivePop) { route in
+      destination(route)
+    } root: {
+      ZStack {
+        ShelfView()
+          .opacity(selection == .shelf ? 1 : 0)
+          .allowsHitTesting(selection == .shelf)
+          .accessibilityHidden(selection != .shelf)
 
-      MeView()
-        .opacity(selection == .me ? 1 : 0)
-        .allowsHitTesting(selection == .me)
-        .accessibilityHidden(selection != .me)
-        .environment(\.isTabActive, selection == .me)
-    }
-    // 用 `overlay` 而不是 `safeAreaInset`：后者本意是让滚动的最后一行自动让出 49pt，
-    // 但它靠的是「外层 inset 透传进 `NavigationView` 内部的滚动页」——而 iOS 15 的
-    // `NavigationView`（UIKit 背书的）并不保证透传。实测就有页面只报 34（只算了家指示条），
-    // 于是书架最后一个「查看全部」被栏压住。那是个**不可推导**的状态，
-    // 两个 tab 页面分别用 `Metric.tabBarHeight` 显式留出这一段（见 `ShelfView` /
-    // `MeView` 末尾的 `padding(.bottom)`），栏本身不参与任何一个页面的布局。
-    //
-    // 顺带一个收益：栏的显隐从此**永不改变 safe area**。被 push 的页面都不需要留白，
-    // 也不会再出现「栏隐了但底部还空着 49pt」的死区。
-    .overlay(alignment: .bottom) {
-      TabBarHost(selection: $selection)
+        MeView()
+          .opacity(selection == .me ? 1 : 0)
+          .allowsHitTesting(selection == .me)
+          .accessibilityHidden(selection != .me)
+      }
+      // 用 `overlay` 而不是 `safeAreaInset`：后者本意是让滚动的最后一行自动让出 49pt，
+      // 但它靠的是「外层 inset 透传进内层滚动页」。而两个 tab 页面分别用
+      // `Metric.tabBarHeight` 显式留出这一段（见 `ShelfView` / `MeView` 末尾的
+      // `padding(.bottom)`），栏本身不参与任何一个页面的布局。
+      //
+      // 顺带一个收益：栏的显隐从此**永不改变 safe area**。
+      .overlay(alignment: .bottom) {
+        AppTabBar(selection: $selection)
+          .opacity(router.isAtRoot ? 1 : 0)
+          .allowsHitTesting(router.isAtRoot)
+          .animation(.easeOut(duration: 0.2), value: router.isAtRoot)
+      }
     }
     // 顶部不再在这里做任何事：留白是每页 `TopBarArea` 自己的责任
-    // （每个页面根内容 `.ignoresTopSafeAreaForTopBar()` + 按屏幕真值补），
-    // 这样「切 tab 后系统把子页 top safe area 算成 0」就不再影响任何一页。
+    // （每个页面根内容 `.ignoresTopSafeAreaForTopBar()` + 按屏幕真值补）。
   }
-}
 
-/// 只管「显示/隐藏底部栏」的那一小块。
-///
-/// 独立成一个视图，是为了把 `TabBarState` 的订阅关在这里：
-/// `hide()` 是在 push 转场的 `onAppear` 里调用的，如果 `MainView` 自己订阅它，
-/// 每次开关栏都会重算 `MainView.body`；虽然现在没有任何布局变化，
-/// 但让「转场中不要去动根视图」变成结构上的保证，比靠推理更可靠。
-private struct TabBarHost: View {
-  @Binding var selection: MainTab
-  @ObservedObject private var state = TabBarState.shared
+  // MARK: - 目的地
 
-  var body: some View {
-    AppTabBar(selection: $selection)
-      .opacity(state.isHidden ? 0 : 1)
-      .allowsHitTesting(!state.isHidden)
-      .animation(.easeOut(duration: 0.2), value: state.isHidden)
+  /// 路由表 → 页面。
+  ///
+  /// 每个页面自己都不再持有路由：push 走 `@Environment(\.nav).push(...)`。
+  private func destination(_ route: AppRoute) -> some View {
+    Group {
+      switch route {
+      case .search:
+        SearchView()
+      case let .detail(book):
+        BookDetailView(book: book, store: ShelfStore.shared)
+      case let .chapters(bookId, notebookName):
+        // 只取一次快照：目录页不该观察 `ShelfStore`（见 `ChapterListView` 的注释）。
+        ChapterListView(root: ShelfStore.shared.node(for: bookId), notebookName: notebookName)
+      case let .reader(entry):
+        ReaderView(entry: entry)
+      }
+    }
+    .environmentObject(state)
+  }
+
+  /// 哪一页不接原生侧滑。
+  ///
+  /// 只有阅读页：它整页是 `WKWebView`，原生手势收不到触摸；那一页的侧滑在
+  /// JS 里判（`reader.js`），判到后回调 `nav.pop()`。两边都接 = 一次右拖退两层。
+  ///
+  /// `nonisolated`：这是个纯函数，且要作为 `(AppRoute) -> Bool` 函数值
+  /// 传给 `NavStackHost`——带 `@MainActor` 的函数值转不过去。
+  nonisolated private static func allowsInteractivePop(_ route: AppRoute) -> Bool {
+    if case .reader = route { return false }
+    return true
   }
 }
 
@@ -95,63 +125,54 @@ struct MeView: View {
   @ObservedObject private var appearance = AppearanceStore.shared
 
   var body: some View {
-    NavigationView {
-      // 背景走 `.background()` 而不是 ZStack 兄弟节点，理由同 `ShelfView`：
-      // 一个 `.ignoresSafeArea()` 的兄弟节点会把 ZStack 撑成全屏框，
-      // 其余内容的安全区随之失效（大标题会被状态栏压住）。
+    // 这里原来包着一层 `NavigationView`（为了让 sheet / 设置页有导航栏）。
+    // 现在没有系统导航栈了：本页是 `NavStackHost` 的根页内容的一层，
+    // 所有 push 走 `NavRouter`，设置页仍是 sheet（`SettingsView` 自己带
+    // `NavigationView`，那是 sheet 的展示上下文，可以留）。
+    VStack(spacing: 0) {
+      // 大标题与主题按钮**同一行**，自己排。
       //
-      // 顶栏也是自绘的：大标题 + 右上角主题切换。系统大标题栏一旦被 iOS 15
-      // 摆错位置，整页从第一屏就错位，而这一页的头部本来就只有两个元素。
-      VStack(spacing: 0) {
-        // 大标题与主题按钮**同一行**，自己排。
-        //
-        // 之前是「`TopBar` 只放主题按钮（标题参数传空）+ 大标题作为内容
-        // 随 ScrollView 滚」，两者归两层布局管，于是基线不在一条线上：
-        // 大标题是 34pt 粗体，按钮是 17pt 图标装在 44pt 方框里，
-        // 两边的「行高中心」差了好几像素，看上去就是一个偏高一个偏低。
-        //
-        // 现在只留一层 `HStack(alignment: .center)`：`frame(height: 44)`
-        // 与其它页的 `TopBar` 同高（切 tab 时内容不会跳），两个元素
-        // 因 `.center` 对齐而天然共用一条中轴。
-        TopBarArea {
-          HStack(alignment: .center, spacing: 8) {
-            Text("我")
-              .font(.system(size: 34, weight: .bold))
-              .foregroundColor(Palette.textPrimary)
-            Spacer(minLength: 0)
-            themeMenu
-          }
-          // 右侧少让 10pt：文字按字形对齐左边距，40pt 的图标框有内白，
-          // 同用 20pt 会让图标看上去往里缩。
-          .padding(.leading, Metric.sideMargin)
-          .padding(.trailing, Metric.sideMargin - 10)
-          .frame(height: 44)
+      // 之前是「`TopBar` 只放主题按钮（标题参数传空）+ 大标题作为内容
+      // 随 ScrollView 滚」，两者归两层布局管，于是基线不在一条线上：
+      // 大标题是 34pt 粗体，按钮是 17pt 图标装在 44pt 方框里，
+      // 两边的「行高中心」差了好几像素，看上去就是一个偏高一个偏低。
+      //
+      // 现在只留一层 `HStack(alignment: .center)`：`frame(height: 44)`
+      // 与其它页的 `TopBar` 同高（切 tab 时内容不会跳），两个元素
+      // 因 `.center` 对齐而天然共用一条中轴。
+      TopBarArea {
+        HStack(alignment: .center, spacing: 8) {
+          Text("我")
+            .font(.system(size: 34, weight: .bold))
+            .foregroundColor(Palette.textPrimary)
+          Spacer(minLength: 0)
+          themeMenu
         }
+        // 右侧少让 10pt：文字按字形对齐左边距，40pt 的图标框有内白，
+        // 同用 20pt 会让图标看上去往里缩。
+        .padding(.leading, Metric.sideMargin)
+        .padding(.trailing, Metric.sideMargin - 10)
+        .frame(height: 44)
+      }
 
-        ScrollView {
-          VStack(spacing: 0) {
-            statsBlock
-            libraryBlock
-            aboutBlock
-          }
-          // 显式让出底部栏（栏是 `MainView` 的 overlay，不参与本页布局）。
-          // 用常量而不是 `safeAreaInset`：iOS 15 的 `NavigationView` 不保证把
-          // 外层 inset 透传进来，靠它就会变成「有时被盖住」。
-          .padding(.bottom, 30 + Metric.tabBarHeight)
+      ScrollView {
+        VStack(spacing: 0) {
+          statsBlock
+          libraryBlock
+          aboutBlock
         }
+        // 显式让出底部栏（栏是 `MainView` 的 overlay，不参与本页布局）。
+        // 用常量而不是 `safeAreaInset`：栏的显隐不该改变任何一个页面的布局。
+        .padding(.bottom, 30 + Metric.tabBarHeight)
       }
-      .background(Palette.canvas.ignoresSafeArea())
-      // 同 `ShelfView`：自己忽略 top，`TopBarArea` 按屏幕真值补回。
-      // 这一页尤其必须写：它就是「切 tab 后书架顶部错位」的触发方。
-      .ignoresTopSafeAreaForTopBar()
-      .navigationBarHidden(true)
-      .sheet(isPresented: $showSettings) {
-        SettingsView().environmentObject(state)
-      }
-      // 同 `ShelfView`：自己也在盯统计，被 push 盖住时要把闸门关上。
-      .tracksReadingProgress()
     }
-    .navigationViewStyle(.stack)
+    .background(Palette.canvas.ignoresSafeArea())
+    // 同 `ShelfView`：自己忽略 top，`TopBarArea` 按屏幕真值补回。
+    // 这一页尤其必须写：它就是「切 tab 后书架顶部错位」的触发方。
+    .ignoresTopSafeAreaForTopBar()
+    .sheet(isPresented: $showSettings) {
+      SettingsView().environmentObject(state)
+    }
   }
 
   // MARK: - 主题切换

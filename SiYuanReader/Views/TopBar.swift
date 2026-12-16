@@ -51,6 +51,12 @@ struct TopBar<Trailing: View>: View {
   /// 栏底是否画一条发丝线。内容与栏同色时（「我」页）关掉，
   /// 否则会在顶部割出一条没有原因的线。
   var showsHairline: Bool = true
+  /// 返回动作。
+  ///
+  /// 自绘导航栈之后 `@Environment(\.dismiss)` 不再有效——它只认 sheet / `NavigationView`
+  /// 的展示上下文，而我们的页面是 `ZStack` 里的一层。所以返回必须显式给：
+  /// 栈内的页传 `{ router.pop() }`，不传就退回 `dismiss`（sheet 里的用法仍然成立）。
+  var onBack: (() -> Void)?
   let trailing: () -> Trailing
 
   /// 显式写 init 而不用 memberwise：`@ViewBuilder` 只对属性声明生效，
@@ -60,11 +66,13 @@ struct TopBar<Trailing: View>: View {
     title: String,
     showsBack: Bool = true,
     showsHairline: Bool = true,
+    onBack: (() -> Void)? = nil,
     @ViewBuilder trailing: @escaping () -> Trailing
   ) {
     self.title = title
     self.showsBack = showsBack
     self.showsHairline = showsHairline
+    self.onBack = onBack
     self.trailing = trailing
   }
 
@@ -78,7 +86,12 @@ struct TopBar<Trailing: View>: View {
       HStack(spacing: 8) {
         if showsBack {
           Button {
-            dismiss()
+            // 栈内页给的是 `router.pop()`；sheet 里不传，退回 `dismiss`。
+            if let onBack {
+              onBack()
+            } else {
+              dismiss()
+            }
           } label: {
             Image(systemName: "chevron.backward")
               .font(.system(size: 17, weight: .semibold))
@@ -183,11 +196,17 @@ struct TopBarArea<Content: View>: View {
 }
 
 extension TopBar where Trailing == EmptyView {
-  init(title: String, showsBack: Bool = true, showsHairline: Bool = true) {
+  init(
+    title: String,
+    showsBack: Bool = true,
+    showsHairline: Bool = true,
+    onBack: (() -> Void)? = nil
+  ) {
     self.init(
       title: title,
       showsBack: showsBack,
-      showsHairline: showsHairline
+      showsHairline: showsHairline,
+      onBack: onBack
     ) { EmptyView() }
   }
 }
@@ -195,6 +214,14 @@ extension TopBar where Trailing == EmptyView {
 // MARK: - 侧滑返回
 
 /// 隐藏系统导航栏之后，把「左侧边缘侧滑返回」重新接上。
+///
+/// ## 这条现在只管「顶层页内部没有 `WKWebView`」的那些页
+///
+/// 自绘导航栈（`NavStackHost`）自己有一个**跟手**的侧滑手势，负责真正的转场。
+/// 那个手势挂在每一页的根内容上（`simultaneousGesture`），所以页面内部的
+/// 普通控件不会吞掉它——只有 `WKWebView` 例外，它的 scrollView 会把触摸全部吃掉。
+/// 所以阅读页不用这个修饰符：它的侧滑在 JS 里判（`reader.js`），判到之后
+/// 回调 `router.pop()`，行为与手势完全一致。
 ///
 /// ## 为什么不用 UIKit 的手势（第五次修正，2026-12-16）
 ///
@@ -207,21 +234,9 @@ extension TopBar where Trailing == EmptyView {
 /// 边缘手势要和页面里 `UIScrollView` 的 pan 竞争，还要和 iOS 15 的
 /// `NavigationView`（UIKit 背书的、内部结构不公开）共存。这些竞争规则没有文档、
 /// 随版本变化，**在我们的代码里既无法验证也无法保证**——用它就是在赌。
-///
-/// 现在改成纯 SwiftUI：给页面挂一个**同步**手势（`simultaneousGesture`），
-/// 只认「起点在左边缘 + 水平右拖」这一种轨迹，认到就调同一个 `dismiss()`。
-/// 三个关键取舍：
-///
-/// - `simultaneousGesture` 而不是 `.gesture`：前者不抢事件，页面里的滚动、点击、
-///   文字选择全都照旧；后者会把起点落在该区域的点击一并吃掉。
-/// - 起点限制在左边缘 `edgeWidth` 内：从正文中间右拖不该返回。
-/// - 横向位移必须大于纵向：否则上下滚动的斜拖也会被误判。
-///
-/// 阅读页是例外：整页是 `WKWebView`，触摸先被它的 scrollView 吃掉，
-/// SwiftUI 这边收不到。那一页交给 JS 判断（`reader.js` 的 `swipeBack`），
-/// 认到之后同样回到 `dismiss()`。
+/// 现在连 `NavigationView` 都不在了，这套竞争关系从前提上就不存在。
 private struct SwipeBackModifier: ViewModifier {
-  @Environment(\.dismiss) private var dismiss
+  let action: () -> Void
 
   func body(content: Content) -> some View {
     content.simultaneousGesture(
@@ -238,7 +253,7 @@ private struct SwipeBackModifier: ViewModifier {
           guard dx >= Self.threshold || value.predictedEndTranslation.width >= Self.threshold * 2 else {
             return
           }
-          dismiss()
+          action()
         }
     )
   }
@@ -275,32 +290,30 @@ extension View {
 }
 
 extension View {
-  /// 让这一页（以及它所在的导航栈）在隐藏系统栏后仍能侧滑返回。
+  /// 让这一页在隐藏系统栏后仍能侧滑返回。
   ///
-  /// 见 `SwipeBackModifier`：一个同步手势，不占布局、不改命中测试，
-  /// 因此可以直接挂在页面根内容上（不需要 `overlay`/`background` 包一层）。
-  func enablesSwipeBack() -> some View {
-    modifier(SwipeBackModifier())
+  /// 只有「顶层页内部没有 `WKWebView`」的页面需要它。自绘栈本身已经有一个
+  /// 跟手的侧滑转场（`NavStackHost`），两者共用同一套判据，行为一致。
+  func enablesSwipeBack(_ action: @escaping () -> Void) -> some View {
+    modifier(SwipeBackModifier(action: action))
   }
 
   /// 只在 `active` 时接原生侧滑。
   ///
-  /// 给阅读页用：正文渲染出来之后侧滑走 JS（`reader.js` 的「侧滑返回」），
-  /// 此时不能再挂原生手势——SwiftUI 的 `simultaneousGesture` 挂在**祖先**视图上，
-  /// 不会因子视图（`WKWebView` 的 scrollView）消费了触摸而失效，两边都判到
-  /// 就是一次右拖返回两层。而加载中 / 错误页根本没有 WebView，也没有 JS，
-  /// 那边仍需要原生这条路。
-  func enablesSwipeBack(when active: Bool) -> some View {
-    modifier(ConditionalSwipeBack(active: active))
+  /// 给阅读页的加载中 / 错误页用：正文渲染出来之后侧滑走 JS
+  /// （`reader.js` 的「侧滑返回」），此时不能再挂原生手势——否则一次右拖退两层。
+  func enablesSwipeBack(when active: Bool, _ action: @escaping () -> Void) -> some View {
+    modifier(ConditionalSwipeBack(active: active, action: action))
   }
 }
 
 private struct ConditionalSwipeBack: ViewModifier {
   let active: Bool
+  let action: () -> Void
 
   func body(content: Content) -> some View {
     if active {
-      content.enablesSwipeBack()
+      content.enablesSwipeBack(action)
     } else {
       content
     }
