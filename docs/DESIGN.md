@@ -1203,6 +1203,91 @@ reader.js:431  postNative({type:'siyuanLink', href})
 
 ---
 
+### 12.14 进文档卡一下：正文缓存 + 渲染越过转场（2026-12-16 落地）
+
+#### 症状与它的真实长度
+
+§12.13 落地后的反馈：「这些问题都解决了，除了进入 markdown 文档会稍微卡一下」。
+
+先把一次「点章节」拆清楚，卡顿必在其中一段：
+
+| 步 | 动作 | 成本 |
+|---|---|---|
+| ① | `router.push` → `.transition(.offset(x: 宽))` | 0.30s 动画 |
+| ② | `.task` → `state.loadDocument` → `api.exportMarkdown`（`POST /api/export/exportMdContent`） | 网络往返 |
+| ③ | payload 到 → body 切到 `ReaderWebView` | — |
+| ④ | `makeUIView`：`WKWebViewConfiguration()` + `WKWebView` | **新 WebContent 进程** |
+| ⑤ | `loadFileURL(index.html)`：解析 markdown-it 125KB + katex 275KB + highlight 127KB | 首次解析 |
+| ⑥ | JS `ready` → `render()`：`md.render` + `innerHTML` + KaTeX `renderToString` + `highlightAll` + `applyTaskList` + `rewriteAssets` | 全部同步 |
+| ⑦ | `.doc-enter` 淡入 180ms | — |
+
+三个可疑点，按可疑程度：
+
+1. **每个 WebView 各自一个进程**。Apple 文档（`WKProcessPool.h`）写得很明白：*“Each web view is given its own web content process until an implementation-defined process limit is reached”*。本项目的建模是「一篇文档 = 一个页面 = 一个 `WKWebView`」，于是进每一篇都是一次进程冷启动 + 重新解析约 500KB JS。
+2. **⑥ 恰好撞在 ① 的动画里**。`.task` 里 `load()` 立刻发起；局域网响应几十毫秒，于是最重的那段同步渲染正好落在滑入动画上，抢主线程 → 掉帧。
+3. **`loadDocument` 完全没缓存**。返回上一页再点回来，网络 + 进程 + 渲染全套重来。
+
+#### 这次选了哪两条
+
+用户拍板采纳「零风险」的两条，另外两条（加计时日志、回收复用 `WKWebView`）本次**没做**：
+
+**A. 正文缓存**（`Model/AppState.swift`）
+
+```swift
+private let documentCache: NSCache<NSString, CachedDocument> = { … countLimit = 50 … }()
+
+func loadDocument(docId: String, fallbackTitle: String = "", forceReload: Bool = false) async throws -> ReaderPayload
+```
+
+- `NSCache` 而不是字典：自己响应内存警告、后台可压缩。
+- `signOut()` 里 `documentCache.removeAllObjects()`：换服务器后 docId 可能撞名。
+- 菜单的「重新加载」现在传 `forceReload: true`——那是用户明确要最新内容，不能还他旧正文。
+- **它省的是网络往返，不是 WebView 的启动成本**。注释与文档都写在这一点上，避免将来被误读成「缓存了就没进程开销」。
+
+**B. 渲染越过转场**（`Views/ReaderView.swift`）
+
+```swift
+@State private var revealBody = false
+
+// onAppear：
+if isTopPage { Task { await revealAfterTransition() } } else { revealBody = true }
+
+private func revealAfterTransition(seconds: Double = NavMotion.pushSeconds + 0.04) async {
+  guard !revealBody else { return }
+  try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+  revealBody = true
+}
+```
+
+- 时长与 `NavMotion.push` **同源**：`NavStack.swift` 里拆出 `static let pushSeconds: Double = 0.30`，`push` 由它构造。两处各写一个 0.30 迟早会飘。
+- **缓存命中时也等**：要避开的是「WebView 首次创建 + 首次合成」这一大块主线程开销落在动画里，不是网络。
+- **被盖住的页不等**（`isTopPage == false` → 立刻 `true`）：不在屏幕上，等是白拖。
+- 那段等待由骨架填（见 C），所以「等 0.34 秒」不会被感知成空白。
+
+#### C. 骨架替掉转圈（附带）
+
+两处：
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| 原生（`ReaderView` 的 else 分支 / `revealBody == false`） | `ProgressView("加载文档…")` 居中 | `ReaderSkeleton`：纸色 + 灰条，边距 20/18、行高 13、行间 11、段间 22——与 `app.css` 的 `body { padding: 18px 20px }`、`line-height: 1.75` 同一套节奏 |
+| WebView 首帧（`index.html` 的 `#root`） | `.placeholder` + `.spinner`（转了 26px） | `.skeleton` + 9 根 `<i>`，同一套纸色与灰条 |
+
+`.placeholder` / `.spinner` 两条 CSS 随之删除（无引用）。骨架**不做闪烁动画**：iOS 15 上转场 + WebView 首次合成已经吃满主线程，任何额外动画都在抢帧。
+
+#### 验证状态
+
+- `npm run verify:render` 11/11、`npm run verify:langs` 22/22 通过（渲染回归、语言包）。
+- 本机（Linux）无 `swiftc`，Swift 侧只做了静态核查（见 §12.13 同样限制）；待 CI `xcodebuild` 确认。
+- 真机待看：① 首次进文档时，转场顺滑、骨架→正文的切换不跳；② 返回再进同一篇（缓存命中）明显更快；③ 菜单「重新加载」确实拿到新内容；④ 暗色下骨架颜色不发灰白。
+
+#### 还没做的两条（留给下一轮）
+
+1. **计时日志**：在 ①推页 / ②接口返回 / ④WebView 就绪 / ⑥render 完成 四处打时间戳（Debug 才编译），先量再改。这次跳过它直接改，是用户明确只要两条零风险项——但下次再来性能问题，**先量**仍然是纪律（§12.12 已为跳过它交过两次学费）。
+2. **回收复用 `WKWebView`**：出栈的阅读页把 WebView 还给静态池，下次 `makeUIView` 直接取用，避开进程启动 + JS 重新编译。收益最大，但要写生命周期管理（谁在用、何时回收、`teardown` 顺序），风险也最高。
+
+---
+
 ## 13. 已删除的写能力（存档，供将来参考）
 
 2026-12-15 删除了三个文件共 601 行：

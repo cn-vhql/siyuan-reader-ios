@@ -11,7 +11,19 @@
 </head>
 <body>
   <article id="root" class="content">
-    <div class="placeholder"><div class="spinner"></div><p>正在载入文档…</p></div>
+    <!-- 首帧占位：与原生 `ReaderSkeleton` **逐行对齐**（同样的条数、同样的宽度、
+         同样的行距与段距），所以「原生骨架 → WebView 骨架 → 正文」三次切换
+         都不改变版式，只改变条子的颜色。
+         不用 spinner：这段等待是 JS 解析 + 首屏渲染，弹一个转圈再消失反而
+         像「出了点什么问题」。 -->
+    <div class="skeleton">
+      <i class="h"></i>
+      <div><i style="width:96%"></i><i style="width:96%"></i><i style="width:62%"></i></div>
+      <div><i style="width:96%"></i><i style="width:96%"></i><i style="width:96%"></i><i style="width:45%"></i></div>
+      <div><i style="width:96%"></i><i style="width:68%"></i></div>
+      <div><i style="width:96%"></i><i style="width:96%"></i><i style="width:96%"></i><i style="width:52%"></i></div>
+      <div><i style="width:96%"></i><i style="width:96%"></i><i style="width:58%"></i></div>
+    </div>
   </article>
   <!-- 顺序有意义：markdown-it 提供 window.markdownit，katex/hljs 提供给 reader.js 使用。
        mermaid 体积 3.3MB，由 reader.js 在首次遇到 mermaid 图时才动态插入，避免首屏拖慢。 -->

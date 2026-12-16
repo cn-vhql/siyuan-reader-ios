@@ -122,7 +122,13 @@ final class NavRouter: ObservableObject {
 /// 会留下一个没有收敛的尾部偏移，表现为「页面停歪了一点」。固定时长的曲线
 /// 被打断只是从头再来，不会有残余状态。
 enum NavMotion {
-  static let push = Animation.easeOut(duration: 0.30)
+  /// push 转场时长。
+  ///
+  /// 单独开一个常量而不是写在 `push` 里：`ReaderView` 也要读它——
+  /// 正文渲染要等这段动画播完（见 `revealAfterTransition`）。
+  /// 两边必须同源，否则「等动画结束」会等错。
+  static let pushSeconds: Double = 0.30
+  static let push = Animation.easeOut(duration: pushSeconds)
   static let pop = Animation.easeOut(duration: 0.28)
   /// 侧滑取消时的回弹，比 pop 略快：手指抬起后不该等太久。
   static let dragSettle = Animation.easeOut(duration: 0.22)

@@ -38,6 +38,17 @@ struct ReaderView: View {
   @State private var currentDocId: String?
   @State private var currentTitle: String = ""
   @State private var isLoading = true
+  /// 正文可以上屏了吗。
+  ///
+  /// 只在「本页是被 push 进来的」时才有意义：转场动画在跑的时候，WebView 就算
+  /// 已经渲染完也不让它出现——它会和 `.transition(.offset(x: 宽))` 同时动，
+  /// 等于让 0.30s 的滑入动画和 180ms 的淡入、以及进栈那一下的首次合成
+  /// 抢同一个主线程帧。压到转场结束之后再显，手感上就是「滑进来一个骨架页，
+  /// 停了就出正文」。
+  ///
+  /// 被盖住的页（`isTopPage == false`）：也是 `true`，反正不在屏幕上，等是白拖。
+  /// 根页（栈空时）同理——那里不存在阅读页。
+  @State private var revealBody = false
   @State private var errorText: String?
   @State private var toast: String?
   /// 同目录下的下一篇。由 `ShelfStore.shared` 的树算一次快照，不订阅它。
@@ -71,8 +82,11 @@ struct ReaderView: View {
         } else if let payload, let api = state.api {
           readerContent(api: api, payload: payload)
         } else {
-          ProgressView("加载文档…")
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          // 加载中不给一个居中的 `ProgressView` + 一行字：转场还没播完它就白了、
+          // 变成一块比屏幕还窄的居中内容，看起来像「页面没准备好」。
+          // 用纸色打底的骨架条，宽度、行距、段落间距和真实正文同一套节奏，
+          // 于是转场结束时它只是一个「轻到几乎看不出在变」的衔接。
+          ReaderSkeleton()
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -80,10 +94,11 @@ struct ReaderView: View {
     // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
     .ignoresTopSafeAreaForTopBar()
     // 侧滑：正文渲染出来之后交给 JS（`reader.js` 的「侧滑返回」→ `onSwipeBack`）；
-    // 加载中 / 错误页没有 WebView 也没有 JS，那边由原生手势接。
+    // 加载中 / 错误页 / 正文还没露面（`revealBody == false`，WebView 尚未创建）
+    // 都没有 JS 可接，那边由原生手势接。
     // 注意本页在 `NavStackHost` 里被标为「不接原生侧滑」（`allowsInteractivePop`），
     // 所以这里装的手势不会和栈级手势重复触发。
-    .enablesSwipeBack(when: payload == nil || errorText != nil) { nav.pop() }
+    .enablesSwipeBack(when: !revealBody || errorText != nil) { nav.pop() }
     .overlay(alignment: .bottom) {
       if let toast {
         Text(toast)
@@ -106,6 +121,17 @@ struct ReaderView: View {
       // 打开即记一笔，用来喂书架上的「继续阅读」。
       ReadingProgress.shared.markOpened(docId: currentDocId ?? entry.docId)
       if isTopPage { sessionStart = Date() }
+
+      // 正文什么时候上屏（理由见 `revealBody`）。
+      //
+      // 一律等转场播完，哪怕是缓存命中：要避开的不是网络，而是
+      // 「WebView 首次创建 + 首次合成」这一大块主线程开销正好落在滑入动画里。
+      // 缓存命中省掉的是接口往返与重新解析，WebView 那边该建的还是要建。
+      if isTopPage {
+        Task { await revealAfterTransition() }
+      } else {
+        revealBody = true
+      }
     }
     .onChange(of: isTopPage) { top in
       // 自绘栈里被盖住的页面收不到 `onDisappear`，所以「算不算在阅读」只看这个值。
@@ -126,6 +152,17 @@ struct ReaderView: View {
       ReadingProgress.shared.addReadingTime(Int(Date().timeIntervalSince(sessionStart)))
     }
     sessionStart = nil
+  }
+
+  /// 等 push 转场播完再让正文上屏。
+  ///
+  /// 时长读 `NavMotion.pushSeconds`：两处必须同源，否则「等动画结束」会等错。
+  /// 加一点余量而不是精确相等：`withAnimation` 的时长是「到动画模型结束」，
+  /// 实际最后一帧可能晚一两帧。
+  private func revealAfterTransition(seconds: Double = NavMotion.pushSeconds + 0.04) async {
+    guard !revealBody else { return }
+    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    revealBody = true
   }
 
   // MARK: - 子视图
@@ -155,7 +192,7 @@ struct ReaderView: View {
       }
 
       Button {
-        Task { await load(docId: currentDocId ?? entry.docId) }
+        Task { await load(docId: currentDocId ?? entry.docId, forceReload: true) }
       } label: {
         Label("重新加载", systemImage: "arrow.clockwise")
       }
@@ -195,20 +232,29 @@ struct ReaderView: View {
         // 两边都留会双重留空——正文末尾凭空多出一大段空白。
         Palette.paper
 
-        ReaderWebView(
-          api: api,
-          payload: payload,
-          isDark: colorScheme == .dark,
-          bottomInset: contentInset,
-          onSiYuanLink: handleSiYuanLink,
-          onExternalLink: openExternal,
-          onPullNext: { goToNext() },
-          onSwipeBack: { nav.pop() },
-          nextDoc: tailNextDoc,
-          related: related
-        )
+        // 正文晚一拍露面（理由见 `revealBody`），那段时间铺骨架而不是纯白：
+        // 纯白在转场末尾会让人以为「页建好了但是空的」。两者都是纸色打底、
+        // 同样边距，换过去只是一次很轻的填充变化。
+        if revealBody {
+          ReaderWebView(
+            api: api,
+            payload: payload,
+            isDark: colorScheme == .dark,
+            bottomInset: contentInset,
+            onSiYuanLink: handleSiYuanLink,
+            onExternalLink: openExternal,
+            onPullNext: { goToNext() },
+            onSwipeBack: { nav.pop() },
+            nextDoc: tailNextDoc,
+            related: related
+          )
+        } else {
+          ReaderSkeleton()
+        }
 
-        if isLoading {
+        // 骨架/正文在同一个位置切换；`isLoading` 只在缓存刷新这类极短路径下
+        // 还会露一下，长了就会和骨架叠在一起显得吵。
+        if isLoading, revealBody {
           ProgressView()
             .padding(8)
             .background(Color(.systemBackground).opacity(0.85), in: Capsule())
@@ -219,8 +265,7 @@ struct ReaderView: View {
     .ignoresSafeArea(edges: .bottom)
   }
 
-  private func errorView(_ message: String) -> some View {
-    VStack(spacing: 12) {
+  private func errorView(_ message: String) -> some View {    VStack(spacing: 12) {
       Image(systemName: "exclamationmark.triangle")
         .font(.largeTitle)
         .foregroundColor(.orange)
@@ -305,7 +350,7 @@ struct ReaderView: View {
 
   // MARK: - 加载
 
-  private func load(docId: String, title: String? = nil) async {
+  private func load(docId: String, title: String? = nil, forceReload: Bool = false) async {
     guard !docId.isEmpty else {
       errorText = "文档 ID 为空"
       isLoading = false
@@ -316,7 +361,11 @@ struct ReaderView: View {
     errorText = nil
 
     do {
-      let loaded = try await state.loadDocument(docId: docId, fallbackTitle: title ?? entry.title)
+      let loaded = try await state.loadDocument(
+        docId: docId,
+        fallbackTitle: title ?? entry.title,
+        forceReload: forceReload
+      )
       payload = loaded
       currentDocId = docId
       currentTitle = loaded.title.isEmpty ? (title ?? entry.title) : loaded.title
@@ -421,4 +470,70 @@ struct ReaderView: View {
       withAnimation { toast = nil }
     }
   }
+}
+
+// MARK: - 加载骨架
+
+/// 正文还没拿到时铺在纸上的骨架条。
+///
+/// 不用居中的 `ProgressView("加载文档…")`：那一块在转场过程中是**突然出现的一块白**，
+/// 而且居中内容的总宽比正文窄很多，视觉上像「页面没建好」。
+/// 骨架条按正文的排版节奏铺开，颜色只比纸深一档，于是它读起来就是
+/// 「这张纸上还没写字」，而不是「另一块东西」。
+///
+/// **与 `webassets/index.html` 里的 `.skeleton` 逐行一致**（同一个行数、同一个宽度
+/// 序列、同一个 22/11/13 节奏）：整个加载过程是「原生骨架 → WebView 骨架 → 正文」
+/// 三阶段，三次切换只换颜色、不换版式，所以看不到跳。
+/// 改任何一边都要同步改另一边。
+///
+/// 不做闪烁动画：iOS 15 上同时跑转场 + WebView 首次合成时，任何额外动画
+/// 都在抢帧；静态骨架反而更安静。
+private struct ReaderSkeleton: View {
+  var body: some View {
+    ZStack(alignment: .top) {
+      Palette.paper
+
+      VStack(alignment: .leading, spacing: 11) {
+        // 首行当标题：更短、更粗一点
+        bar(width: 0.52, height: 22)
+          .padding(.bottom, 11)
+
+        ForEach(Array(Self.paragraphs.enumerated()), id: \.offset) { _, widths in
+          VStack(alignment: .leading, spacing: 11) {
+            ForEach(Array(widths.enumerated()), id: \.offset) { _, width in
+              bar(width: width, height: 13)
+            }
+          }
+          .padding(.bottom, 11)
+        }
+      }
+      // 和 `app.css` 的 `body { padding: 18px 20px }` 同一套边距，
+      // 转场结束时骨架与正文的左右边缘对齐。
+      .padding(.horizontal, 20)
+      .padding(.top, 18)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  /// 一根条。宽度用 `scaleEffect` 而不是 `frame`：\*.frame(width:)* 需要先知道容器宽，
+  /// 而这里只需要「占满可用宽度 × 比例」，缩放相对最省事。
+  private func bar(width: Double, height: CGFloat) -> some View {
+    RoundedRectangle(cornerRadius: 4, style: .continuous)
+      .fill(Palette.textPrimary.opacity(0.06))
+      .frame(height: height)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .scaleEffect(x: CGFloat(width), anchor: .leading)
+  }
+
+  /// 每段里各行的宽度比例。固定值不随机：骨架换一遍形状会闪，固定节奏反而稳。
+  /// 末行短、中间行长，右边缘参差才像真文字。
+  /// ⚠️ 与 `index.html` 中 `.skeleton` 的 `i` 序列一一对应。
+  private static let paragraphs: [[Double]] = [
+    [0.96, 0.96, 0.62],
+    [0.96, 0.96, 0.96, 0.45],
+    [0.96, 0.68],
+    [0.96, 0.96, 0.96, 0.52],
+    [0.96, 0.96, 0.58]
+  ]
 }
