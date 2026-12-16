@@ -125,6 +125,15 @@ p { margin: 0.75em 0; }
  * 留着会让文末多出一段说不清来源的空白。 */
 .related-item:last-child { margin-bottom: 0; }
 
+/* 「下一篇」与「相关内容」是同一个文末区的两块（同一套样式，只是标题不同）。
+ * 两块紧邻时收一下间距：默认的 40px 会让它们看起来像两个不相干的章节，
+ * 而它们其实是「接着读什么」的同一段收尾。分隔线保留（各块自带），
+ * 这样每块仍是一个独立可扫的单元。 */
+.related-block + .related-block {
+  margin-top: 26px;
+  padding-top: 18px;
+}
+
 a { color: var(--accent); text-decoration: none; }
 a:active { opacity: .6; }
 

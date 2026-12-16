@@ -93,9 +93,9 @@ struct ShelfView: View {
   /// 与 `shelfStripItem` 同一套卡片，只是数据源换了——不另做一种列表，
   /// 否则「今日」会变成一个和书架长得不同的页面，用户得重新学一遍怎么读它。
   ///
-  /// 挑出来的都是**可读文档**（`todayRows` 已排掉目录页与空文档），
+  /// 挑出来的都是**有自身正文**的文档（`todayRows` 已排掉空文档与容器），
   /// 所以统一包成 `.single`：点进去直接是正文。这些文档里有些其实有子文档
-  /// （它们是「书」的根），但「今日」问的是「今天读了哪些内容」，
+  /// （它们是「书」的根），但「今日」问的是「今天动过哪些内容」，
   /// 把用户丢回一本书的扉页反而是多一次点击。
   private func todaySections(from base: [ShelfSection]) -> [ShelfSection] {
     let today = DocDateFormat.dayStamp()   // yyyyMMdd

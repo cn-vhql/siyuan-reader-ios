@@ -1044,6 +1044,59 @@ XCUITest 验证：模拟器（iPhone 17 / iOS 27.3）从扉页、阅读页各自
 
 「系统导航栏该不该显示」这个开关不再存在，所以也不会再出现「根页隐藏把隐藏态带给 push 目标」「某一层忘了写 `.navigationBarHidden(false)`」这类问题。
 
+#### 侧滑返回的第五次修正（2026-12-16）：放弃 UIKit 手势，回到纯 SwiftUI
+
+真机（iOS 15.7）反馈：**顶部修好了，但侧滑依然完全没反应**。
+
+第四次修正把「动作」换对了（`dismiss` 而不是 `popViewController`），但**手势本身从未被识别**。三次尝试依次失败：
+
+| 版本 | 做法 | 真机结果 |
+|---|---|---|
+| 第二版 | 替换 `interactivePopGestureRecognizer.delegate` + 保持 `isEnabled` | 无效 |
+| 第三版 | 自己往 `nav.view` 挂 `UIScreenEdgePanGestureRecognizer` | 无效 |
+| 第四版 | 同上 + 手势触发时沿视图树找探针取 `dismiss` | 仍无效（动作对了，但根本没触发） |
+
+而**顶栏返回按钮（同一个 `dismiss`）一直正常**。这条对照把问题钉死了：不是「返回动作不对」，而是「那个手势在我们的环境里根本收不到触摸」。
+
+失败原因都在同一处：`UIScreenEdgePanGestureRecognizer` 需要和页面里的 `UIScrollView` / `WebView` 的 pan 竞争，还要和 iOS 15 的 `NavigationView`（UIKit 背书、内部结构不公开）共存。这些竞争规则没有文档、随系统版本变化，**在我们的代码里既无法验证也无法保证**——继续调它就是在赌。
+
+**决定：不再碰 UIKit 的手势系统。**
+
+- 新增 `SwipeBackModifier`（`Views/TopBar.swift`）：`content.simultaneousGesture(DragGesture(minimumDistance: 20, coordinateSpace: .global))`，判据三条——起点 `x <= 28`（左边缘）、`dx > 0 && dx > dy`（横向压过纵向）、`dx >= 60 || predictedEndTranslation.width >= 120`（够远或甩得快）。命中就调同一个 `@Environment(\.dismiss)`。
+- 用 `simultaneousGesture` 而不是 `.gesture`：前者不抢事件，页面里的滚动、点击、文字选择全部照旧；后者会把起点落在该区域的点击一并吃掉。
+- 删除 `SwipeBackEnabler` / `GestureHost` / `GestureHostView` / `SwipeBackCoordinator` / `associated object` 登记 / 响应链查找，共约 130 行。
+- `enablesSwipeBack()` 改为 `modifier(SwipeBackModifier())`（不再 `background(...)`）。
+
+**阅读页是唯一例外**：整页是 `WKWebView`，触摸先被它的 scrollView 吃掉，SwiftUI 收不到。这一页改为 JS 判断（`reader.js` 的「侧滑返回」段，与原生同一套判据）后 `postNative({type:'swipeBack'})`，原生侧 `ReaderWebView` 新增 `onSwipeBack` 回调，接到 `ReaderView.dismissReader()`。
+
+`dismissReader()` 有一处产品判断：就地跳转（文档内链接 / 「下一篇」）会让同一个 `ReaderView` 换正文而不改导航栈，此时侧滑的直觉是「回到刚才那篇」而不是「退出阅读页」，所以 `history` 非空时先 `goBackInHistory()`，与右上角菜单的「返回上一篇」一致。
+
+#### 「今日」不能复用「为你推荐」的目录页判据（2026-12-16）
+
+用户新建的「杭钢国贸交流会」当天在「今日」里**完全不显示**。
+
+实测该文档：`own=38, total=510, maxp=18`——全篇都是短句提纲（「以现货为主，期货服务现货」「追求稳定，确定性高的业务利润」），**没有任何一段超过 80 字**。
+
+而 `todayRows` 当时写的是 `.filter { $0.ownBlockCount > 0 && !$0.isIndexDocument }`，`SiYuanDocument.isIndexDocument` 的判据是 `childDocCount > 0 || totalTextLength < 100 || maxParagraphLength < 80`。第三条直接把它误杀。
+
+问题在于**范畴错误**：`isIndexDocument` 是为「为你推荐」设计的——推荐要的是「一篇文章」，把只有标题链接堆叠的目录页推给用户没意义，所以「最长段落不够长」约等于「这不是一篇文章」。但「今日」回答的是完全不同的问题：**「我今天动过哪些文档」**。今天新写的大纲、待办、会议纪要本来就都是短句，用「像不像一篇文章」去筛「今天做过什么」必然漏。
+
+修法：`todayRows` 只保留 `.filter { $0.ownBlockCount > 0 }`。容器文档（只装子文档的「书」）已被这条自然排除——容器的定义就是「有子文档但自己没正文」。今日页宁可多显示几篇，也不该静默漏掉用户刚写的东西。
+
+#### 「下一篇」放进正文流末尾，与「相关内容」共用一套样式（2026-12-16）
+
+原来是原生 `overlay(alignment: .bottom)` 悬浮条 + `nextBarHeight = 52`，再由 `ReaderView` 把这段高度加进 `contentInset` 交给 JS 当 `body { padding-bottom }`。
+
+三个问题：
+
+1. **两个数必须一致**（Swift 的条高、JS 的留白），任一处改动忘同步就是「最后一行被遮」或「文末多一截空白」——这是纯自找的耦合。
+2. **固定条一直盖着正文**，读到一半就有一个常驻元素占着屏幕底部。
+3. 和「相关内容」视觉上是两套东西，而它们回答的是同一个问题：读完这篇之后看什么。
+
+改法：`reader.js` 新增「文末模块」段，`renderTail()` 在正文末尾按固定顺序追加两块 DOM：`#next-block`（标题「下一篇」，一条）与 `#related-block`（标题「相关内容」）。两块**完全共用** `.related-block` / `.related-item` / `.related-head` / `.related-reason` 这套类，只有标题文案不同；`app.css` 补一条 `.related-block + .related-block` 收窄相邻间距（26px/18px，而非默认 40px/20px），让它们读起来是「接着读什么」的同一段收尾。
+
+原生侧随之简化：`ReaderWebView` 的 `nextDoc: RelatedDoc?` 与 `related: [RelatedDoc]` 由**一次** `applyTail(next:related:force:)` 下发（JS 侧对应单一入口 `setTail(next, related)`——分两次调就是清两次建两次，中间那一帧 DOM 是空的，列表会闪）；`ReaderView` 删掉 `nextBarHeight` / `nextDocBar(_:)` / `overlay`，`contentInset` 只剩家指示条。**「条高算错」这一整类问题从此不存在**，因为高度由 JS 自己算，原生不再参与。
+
 ---
 
 ## 13. 已删除的写能力（存档，供将来参考）

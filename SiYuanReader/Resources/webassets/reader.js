@@ -475,6 +475,47 @@
 
   document.addEventListener('touchend', function () { pullStartY = null; }, { passive: true });
 
+  // ---------------------------------------------------------------- 侧滑返回
+
+  // 从屏幕左边缘右拖返回上一页。
+  //
+  // 为什么这条要做在 JS 里：阅读页整页是 `WKWebView`，触摸事件全部落在它的
+  // scrollView 上，SwiftUI 挂在外面的手势收不到（阅读页是唯一这样的页面，
+  // 其余页面走 `SwipeBackModifier`）。
+  //
+  // 只认两种轨迹，和原生那套判据保持一致：
+  //   - 起点在左边缘 28pt 内，且水平右拖超过 60pt（或甩得快）；
+  //   - 横向位移必须大于纵向，否则上下滚动会被误判。
+  //
+  // 命中后 `preventDefault` 掉这次 touchend 后续的点击，避免松手时
+  // 恰好点到左边缘的链接。
+  var backStartX = null;
+  var backStartY = null;
+  var backFired = false;
+
+  document.addEventListener('touchstart', function (event) {
+    if (event.touches.length !== 1) { backStartX = null; return; }
+    backStartX = event.touches[0].clientX;
+    backStartY = event.touches[0].clientY;
+    backFired = false;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function (event) {
+    if (backStartX === null || backFired) { return; }
+    if (backStartX > 28) { backStartX = null; return; }
+    var dx = event.touches[0].clientX - backStartX;
+    var dy = Math.abs(event.touches[0].clientY - backStartY);
+    if (dx < 60 || dx <= dy) { return; }
+    backFired = true;
+    backStartX = null;
+    postNative({ type: 'swipeBack' });
+  }, { passive: true });
+
+  document.addEventListener('touchend', function () {
+    backStartX = null;
+    backStartY = null;
+  }, { passive: true });
+
   // ---------------------------------------------------------------- 渲染入口
 
   function renderError(message) {
@@ -499,10 +540,13 @@
 
       renderMermaid(ROOT);
 
-      // 「相关内容」由原生算好后通过 `setRelated` 单独下发：
-      // 它是**异步**的（要在全库上算相似度），不能卡住正文渲染。
-      // 重渲染时先清掉上一轮的，否则同一篇文档会叠出两份推荐。
-      clearRelated();
+      // 文末两块由原生算好后单独下发（`setTail`）：
+      // 它们是**异步**的（一个要等书架树、一个要在全库上算相似度），
+      // 不能卡住正文渲染。重渲染时状态归零，等原生重新下发——
+      // 顺手也保证不会把上一篇的「下一篇」留在新正文下面。
+      tailState.next = null;
+      tailState.related = [];
+      clearTail();
 
       // 恢复滚动位置（同文档重渲染时）
       if (typeof options.scrollY === 'number' && options.scrollY > 0) {
@@ -528,34 +572,48 @@
     document.documentElement.style.setProperty('--bottom-inset', px + 'px');
   }
 
-  // ---------------------------------------------------------------- 相关内容
+  // ---------------------------------------------------------------- 文末模块
 
-  /** 移除上一轮的相关内容块（没有就什么都不做） */
-  function clearRelated() {
-    var old = document.getElementById('related-block');
-    if (old && old.parentNode) { old.parentNode.removeChild(old); }
+  // 「下一篇」与「相关内容」都是正文流**末尾**的块，样式完全一致
+  // （同一套 `.related-block` / `.related-item` 类，标题文案不同）。
+  //
+  // 为什么放在流里而不是原生 overlay 悬浮条：读到文章最后一自然段时
+  // 「接下来读什么」才有意义；固定条会一直盖着正文，还得让原生算一段
+  // 底部留白去躲它。做成流里的块之后，那一整类「留白算多了/算少了」的问题
+  // 直接消失，滚动到底自然出现。
+  //
+  // 两块要按固定顺序叠放（下一篇在前、相关内容在后），所以状态存在这里、
+  // 由 `renderTail()` 统一重建：原生一次 `setTail` 把两份数据一起交过来，
+  // 顺序不取决于谁先到。
+  var tailState = { next: null, related: [] };
+
+  /** 移除文末的两块（没有就什么都不做） */
+  function clearTail() {
+    ['next-block', 'related-block'].forEach(function (id) {
+      var old = document.getElementById(id);
+      if (old && old.parentNode) { old.parentNode.removeChild(old); }
+    });
   }
 
   /**
-   * 在正文末尾渲染「相关内容」。
+   * 造一个文末块。items 为空则返回 null（整块不显示，也就不占高度）。
    *
-   * items: [{ id, title, reason }]
+   * item: { id, title, reason }，reason 可缺省。
    *
    * 点击不直接用 `<a href>`：这些是思源文档 id，不是 URL，WebView 无法自行跳转，
    * 必须回传原生（复用既有的 `siyuanLink` 通道，原生那条路径已经处理了
    * 「当前文档内跳转」等边界情况）。
    */
-  function setRelated(items) {
-    clearRelated();
-    if (!items || !items.length) { return; }
+  function buildTailBlock(id, titleText, items) {
+    if (!items || !items.length) { return null; }
 
     var wrap = document.createElement('div');
-    wrap.id = 'related-block';
+    wrap.id = id;
     wrap.className = 'related-block';
 
     var title = document.createElement('div');
     title.className = 'related-title';
-    title.textContent = '相关内容';
+    title.textContent = titleText;
     wrap.appendChild(title);
 
     items.forEach(function (item) {
@@ -581,14 +639,36 @@
       wrap.appendChild(row);
     });
 
-    ROOT.appendChild(wrap);
+    return wrap;
+  }
+
+  /** 按固定顺序重建文末两块。任一为空就整块不显示。 */
+  function renderTail() {
+    clearTail();
+    var next = buildTailBlock('next-block', '下一篇', tailState.next ? [tailState.next] : []);
+    if (next) { ROOT.appendChild(next); }
+    var related = buildTailBlock('related-block', '相关内容', tailState.related);
+    if (related) { ROOT.appendChild(related); }
+  }
+
+  /**
+   * 一次性下发文末两块。`next` 为 null、`related` 为空数组时对应那块不显示。
+   *
+   * 做成一个方法而不是 `setNextDoc` + `setRelated`：两块在 JS 侧是**一起**
+   * 重建的（`renderTail` 会先清后建），分两次调就是清两次建两次，
+   * 中间那一帧 DOM 是空的（列表会闪）。
+   */
+  function setTail(next, related) {
+    tailState.next = next || null;
+    tailState.related = related || [];
+    renderTail();
   }
 
   window.ReaderApp = {
     render: render,
     setTheme: setTheme,
     setBottomInset: setBottomInset,
-    setRelated: setRelated,
+    setTail: setTail,
     error: renderError
   };
 

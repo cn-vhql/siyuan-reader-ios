@@ -196,157 +196,55 @@ extension TopBar where Trailing == EmptyView {
 
 /// 隐藏系统导航栏之后，把「左侧边缘侧滑返回」重新接上。
 ///
-/// 不走 `interactivePopGestureRecognizer` 的 delegate 替换：iOS 26/27 的
-/// SwiftUI `NavigationView`（`StyleContextSplitViewNavigationController`）上，
-/// 实测 delegate 换成自己、`isEnabled` 保持 `true`，手势照样不会触发。
+/// ## 为什么不用 UIKit 的手势（第五次修正，2026-12-16）
 ///
-/// 所以：关掉系统那个手势（避免它和我们的手势双弹），自己在导航控制器视图上
-/// 挂一个 `UIScreenEdgePanGestureRecognizer`，识别成功后触发**当前页**的
-/// SwiftUI `dismiss()`——不是 `nav.popViewController(animated:)`。
+/// 前四版都在跟 UIKit 的手势系统打交道：替换 `interactivePopGestureRecognizer`
+/// 的 delegate → 自己往 `nav.view` 上挂 `UIScreenEdgePanGestureRecognizer`
+/// → 手势触发时沿响应链找探针取 `dismiss`。真机（iOS 15.7）上**一次都没成功**，
+/// 而顶栏返回按钮（同一个 `dismiss`）一直正常。结论很直接：问题出在
+/// 「能不能识别到那个手势」，不在「识别到之后做什么」。
 ///
-/// **为什么不能直接 `popViewController`**：iOS 15 的 `NavigationView` 推页靠
-/// `NavigationLink(isActive:)`，直接 pop 控制器不会把绑定的 `isActive` 置回
-/// `false`，SwiftUI 下一轮核对时发现它还是 `true`，于是又把页面推了回来——
-/// 用户看到的就是「侧滑毫无反应」。走 `dismiss()` 会同时更新绑定和导航栈
-/// （顶栏的返回按钮用的就是它，一直正常）。
+/// 边缘手势要和页面里 `UIScrollView` 的 pan 竞争，还要和 iOS 15 的
+/// `NavigationView`（UIKit 背书的、内部结构不公开）共存。这些竞争规则没有文档、
+/// 随版本变化，**在我们的代码里既无法验证也无法保证**——用它就是在赌。
 ///
-/// 每个导航控制器只挂一个手势（协调器用 associated object 挂在 nav 上）。
-/// **不维护「谁是当前页」的登记**：手势触发时再沿 `nav.topViewController`
-/// 的视图树找那个零尺寸探针，时机永远是对的（push 时旧页视图可能还没从
-/// 窗口里拿掉，pop 回来时新页的 `didMoveToWindow` 又未必再走一次）。
+/// 现在改成纯 SwiftUI：给页面挂一个**同步**手势（`simultaneousGesture`），
+/// 只认「起点在左边缘 + 水平右拖」这一种轨迹，认到就调同一个 `dismiss()`。
+/// 三个关键取舍：
 ///
-/// 用环境里的 `dismiss` 而不是自定义回调：它就是 SwiftUI 自己的返回动作。
-struct SwipeBackEnabler: View {
+/// - `simultaneousGesture` 而不是 `.gesture`：前者不抢事件，页面里的滚动、点击、
+///   文字选择全都照旧；后者会把起点落在该区域的点击一并吃掉。
+/// - 起点限制在左边缘 `edgeWidth` 内：从正文中间右拖不该返回。
+/// - 横向位移必须大于纵向：否则上下滚动的斜拖也会被误判。
+///
+/// 阅读页是例外：整页是 `WKWebView`，触摸先被它的 scrollView 吃掉，
+/// SwiftUI 这边收不到。那一页交给 JS 判断（`reader.js` 的 `swipeBack`），
+/// 认到之后同样回到 `dismiss()`。
+private struct SwipeBackModifier: ViewModifier {
   @Environment(\.dismiss) private var dismiss
 
-  var body: some View {
-    GestureHostView { dismiss() }
-      .frame(width: 0, height: 0)
-  }
-}
-
-private struct GestureHostView: UIViewRepresentable {
-  let onSwipeBack: () -> Void
-
-  func makeUIView(context: Context) -> GestureHost {
-    let host = GestureHost()
-    host.onSwipeBack = onSwipeBack
-    return host
-  }
-
-  func updateUIView(_ uiView: GestureHost, context: Context) {
-    uiView.onSwipeBack = onSwipeBack
-  }
-}
-
-/// 一个零尺寸的探针视图。它唯一的作用是：挂上窗口后沿着响应链找到自己所在的
-/// `UINavigationController`，把侧滑手势接上。
-///
-/// **不再维护「谁是当前页」的登记。** 上一版把 `currentHost` 存在协调器里、
-/// 由 `didMoveToWindow` 写入，但那个时机既不可靠也不完整：push 时旧页的视图
-/// 可能还没从窗口里拿掉，pop 回来时新页的 `didMoveToWindow` 又未必再走一次。
-/// 一旦登记丢失，手势就落到 fallback 的 `popViewController`——而它和
-/// `NavigationLink(isActive:)` 打架，表现就是「侧滑没反应」。
-/// 现在改成**手势触发时**再沿视图树找当前页的探针，时机永远是对的。
-private final class GestureHost: UIView {
-  var onSwipeBack: (() -> Void)?
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    guard window != nil else { return }
-    // 延迟一拍：`didMoveToWindow` 里 responder 链可能还没接上
-    // （`UIViewRepresentable` 的视图还没走到最终父级）。
-    DispatchQueue.main.async { [weak self] in self?.install() }
+  func body(content: Content) -> some View {
+    content.simultaneousGesture(
+      DragGesture(minimumDistance: 20, coordinateSpace: .global)
+        .onEnded { value in
+          // 起点必须在左边缘：从正文中间右拖（比如选区拖动）不返回。
+          guard value.startLocation.x <= Self.edgeWidth else { return }
+          let dx = value.translation.width
+          let dy = abs(value.translation.height)
+          // 横向必须压过纵向：否则斜着上下滚动也会被当成返回。
+          guard dx > 0, dx > dy else { return }
+          // 位移够远，或者甩得够快：快速轻扫常常只有二三十 pt 的位移，
+          // 但 `predictedEnd` 会把它外推出去。
+          guard dx >= Self.threshold || value.predictedEndTranslation.width >= Self.threshold * 2 else {
+            return
+          }
+          dismiss()
+        }
+    )
   }
 
-  private func install() {
-    guard let nav = findNavigationController() else { return }
-    swipeBackCoordinator(for: nav).install(on: nav)
-  }
-
-  private func findNavigationController() -> UINavigationController? {
-    var responder: UIResponder? = self
-    while let current = responder {
-      if let nav = current as? UINavigationController { return nav }
-      // SwiftUI 把内容包在别的控制器里时，继续沿 `next` 往上找。
-      if let controller = current as? UIViewController {
-        if let nav = controller.navigationController { return nav }
-      }
-      responder = current.next
-    }
-    return nil
-  }
-}
-
-/// 每个 `UINavigationController` 一个：持有侧滑手势并执行返回。
-private var swipeBackCoordinatorKey: UInt8 = 0
-
-private func swipeBackCoordinator(for nav: UINavigationController) -> SwipeBackCoordinator {
-  if let existing = objc_getAssociatedObject(nav, &swipeBackCoordinatorKey) as? SwipeBackCoordinator {
-    return existing
-  }
-  let coordinator = SwipeBackCoordinator()
-  objc_setAssociatedObject(nav, &swipeBackCoordinatorKey, coordinator, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-  return coordinator
-}
-
-private final class SwipeBackCoordinator: NSObject, UIGestureRecognizerDelegate {
-  private weak var nav: UINavigationController?
-  private weak var edgePan: UIScreenEdgePanGestureRecognizer?
-
-  func install(on nav: UINavigationController) {
-    self.nav = nav
-    // 系统手势在隐藏导航栏的 SwiftUI 导航栈里不可靠，关掉以免双弹。
-    nav.interactivePopGestureRecognizer?.isEnabled = false
-    guard edgePan == nil else { return }
-
-    let pan = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-    pan.edges = .left
-    pan.maximumNumberOfTouches = 1
-    pan.delegate = self
-    // 挂在导航控制器的视图上，而不是某一页的视图上：换页时手势不会被一起拿走。
-    nav.view.addGestureRecognizer(pan)
-    edgePan = pan
-  }
-
-  @objc private func handlePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
-    guard let nav else { return }
-    guard gesture.state == .ended else { return }
-    guard nav.viewControllers.count > 1 else { return }
-    let translation = gesture.translation(in: nav.view).x
-    let velocity = gesture.velocity(in: nav.view).x
-    // 拖动足够远或有足够的左滑速度就返回。失败（几乎没动）就忽略。
-    guard translation > 60 || velocity > 500 else { return }
-
-    // 当前页的 `dismiss`：只有它能同时更新 `NavigationLink(isActive:)` 绑定
-    // 和导航栈（顶栏的返回按钮用的就是它）。直接 `popViewController` 只改栈不改绑定，
-    // SwiftUI 下一轮会把页面再推回来。
-    if let dismiss = currentTopDismiss(in: nav) {
-      dismiss()
-    }
-  }
-
-  /// 沿**当前栈顶页**的视图树找那个零尺寸探针，取它携带的 SwiftUI `dismiss`。
-  ///
-  /// 从栈顶页往下找而不是从整个 nav.view 找：push 时旧页的视图可能还挂在
-  /// 窗口里，从全局找有概率拿到下面那层的 `dismiss`（于是把两层一起弹）。
-  private func currentTopDismiss(in nav: UINavigationController) -> (() -> Void)? {
-    guard let top = nav.topViewController else { return nil }
-    guard let host = findGestureHost(in: top.view) else { return nil }
-    return host.onSwipeBack
-  }
-
-  private func findGestureHost(in view: UIView) -> GestureHost? {
-    if let host = view as? GestureHost, host.onSwipeBack != nil { return host }
-    for subview in view.subviews {
-      if let hit = findGestureHost(in: subview) { return hit }
-    }
-    return nil
-  }
-
-  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    (nav?.viewControllers.count ?? 0) > 1
-  }
+  private static let edgeWidth: CGFloat = 28
+  private static let threshold: CGFloat = 60
 }
 
 extension View {
@@ -378,7 +276,33 @@ extension View {
 
 extension View {
   /// 让这一页（以及它所在的导航栈）在隐藏系统栏后仍能侧滑返回。
+  ///
+  /// 见 `SwipeBackModifier`：一个同步手势，不占布局、不改命中测试，
+  /// 因此可以直接挂在页面根内容上（不需要 `overlay`/`background` 包一层）。
   func enablesSwipeBack() -> some View {
-    background(SwipeBackEnabler())
+    modifier(SwipeBackModifier())
+  }
+
+  /// 只在 `active` 时接原生侧滑。
+  ///
+  /// 给阅读页用：正文渲染出来之后侧滑走 JS（`reader.js` 的「侧滑返回」），
+  /// 此时不能再挂原生手势——SwiftUI 的 `simultaneousGesture` 挂在**祖先**视图上，
+  /// 不会因子视图（`WKWebView` 的 scrollView）消费了触摸而失效，两边都判到
+  /// 就是一次右拖返回两层。而加载中 / 错误页根本没有 WebView，也没有 JS，
+  /// 那边仍需要原生这条路。
+  func enablesSwipeBack(when active: Bool) -> some View {
+    modifier(ConditionalSwipeBack(active: active))
+  }
+}
+
+private struct ConditionalSwipeBack: ViewModifier {
+  let active: Bool
+
+  func body(content: Content) -> some View {
+    if active {
+      content.enablesSwipeBack()
+    } else {
+      content
+    }
   }
 }

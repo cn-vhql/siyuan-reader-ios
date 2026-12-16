@@ -25,6 +25,17 @@ struct ReaderWebView: UIViewRepresentable {
   /// 在文档顶部继续下拉时触发（→「下一篇」）。
   /// 用可选闭包：不是每个宿主都想要这个手势，不传就相当于不存在。
   var onPullNext: (@MainActor () -> Void)?
+  /// 从屏幕左边缘右拖（→ 返回上一页）。
+  ///
+  /// 阅读页整页是 `WKWebView`，SwiftUI 的 `simultaneousGesture` 收不到触摸，
+  /// 所以这一页的侧滑由 JS 判断后回传（见 `reader.js` 的「侧滑返回」段）。
+  var onSwipeBack: (@MainActor () -> Void)?
+  /// 文末的「下一篇」。nil = 没有（整块不显示）。
+  ///
+  /// 与「相关内容」一样只传内容、不传高度：它现在是正文流末尾的一个块
+  /// （见 `reader.js` 的「文末模块」），高度由 JS 自己算，原生不再参与，
+  /// 也就没有「条高算错→最后一行被遮」那类问题。
+  var nextDoc: RelatedDoc?
   /// 正文末尾的「相关内容」。空数组 = 清掉（不显示）。
   ///
   /// 与 `payload` 分开传：正文是同步就绪的（一个请求），而相关内容要先在
@@ -65,7 +76,7 @@ struct ReaderWebView: UIViewRepresentable {
     context.coordinator.applyTheme(isDark)
     context.coordinator.applyBottomInset(bottomInset)
     context.coordinator.apply(payload: payload)
-    context.coordinator.applyRelated(related)
+    context.coordinator.applyTail(next: nextDoc, related: related)
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
@@ -89,9 +100,10 @@ struct ReaderWebView: UIViewRepresentable {
     /// 已渲染内容的指纹（docId + 正文长度 + 内容哈希），用于避免重复注入大段 Markdown。
     /// 哈希用 Swift 的 Hasher（每次进程启动种子不同，但对「同一次运行内比较」完全够用）。
     private var renderedKey: String?
-    /// 上一次下发的「相关内容」指纹。`updateUIView` 在每次 SwiftUI 重绘时都会
-    /// 被调用，没有这个就相当于反复 remove + append 同一个 DOM 节点。
-    private var appliedRelatedKey: String?
+    /// 上一次下发的文末模块指纹（下一篇 id + 相关内容 id 序列）。
+    /// `updateUIView` 在每次 SwiftUI 重绘时都会调用，没有这个就相当于
+    /// 反复 remove + append 同一个 DOM 节点（列表会闪）。
+    private var appliedTailKey: String?
     /// 视图已销毁。WebKit 的回调可能晚于 dismantle 到达，必须挡住，
     /// 否则会对已释放的 webView 调 evaluateJavaScript。
     private var isTornDown = false
@@ -159,30 +171,52 @@ struct ReaderWebView: UIViewRepresentable {
       let key = Self.key(for: payload)
       if renderedKey == key { return }
       renderedKey = key
-      // 正文重渲染时 JS 会清掉相关内容块，所以指纹也要作废，
+      // 正文重渲染时 JS 会清掉文末的两块，所以指纹也要作废，
       // 否则同一批推荐（id 未变）会被指纹挡掉、永远不再显示。
-      appliedRelatedKey = nil
+      appliedTailKey = nil
       render(payload)
     }
 
-    /// 下发「相关内容」。
+    /// 下发文末的两块：「下一篇」与「相关内容」。
+    ///
+    /// 两块合成一次调用（`applyTail`）而不是两个独立方法，因为 JS 侧
+    /// 是按固定顺序重建那两块（下一篇在前）——分开调会让顺序取决于谁先到。
     ///
     /// 用 id 序列做指纹去重：`updateUIView` 在每次 SwiftUI 重绘时都会跑，
     /// 没有这层判断就等于反复 remove + append 同一个 DOM 节点（列表会闪）。
     /// `force` 只在「正文刚重渲染」时用——那时 JS 侧的 `render()` 已经
-    /// 调过 `clearRelated()`，DOM 确实空了，必须重发。
-    func applyRelated(_ items: [RelatedDoc], force: Bool = false) {
+    /// 清空了 DOM，必须重发。
+    func applyTail(next: RelatedDoc?, related: [RelatedDoc], force: Bool = false) {
       guard !isTornDown, let webView, isPageReady else { return }
-      // 指纹只由 id 序列构成：内容相同（同一批文档）就不必重画。
-      let key = items.map(\.id).joined(separator: "|")
-      if !force, key == appliedRelatedKey { return }
-      appliedRelatedKey = key
-      let payload = items.map { ["id": $0.id, "title": $0.title, "reason": $0.reason] }
+      // 指纹 = 下一篇 id + 「|」+ 相关内容的 id 序列。内容没变就不重画。
+      let relatedIds = related.map(\.id).joined(separator: ",")
+      let key = (next?.id ?? "") + "|" + relatedIds
+      if !force, key == appliedTailKey { return }
+      appliedTailKey = key
+
+      // 「下一篇」可能是 nil（没有下一篇）。这里不依赖 JSONSerialization 对
+      // `NSNull` 的处理：显式给出 JS 的 `null` 字面量，语义一目了然。
+      let nextJSON: String
+      if let next {
+        guard
+          let data = try? JSONSerialization.data(withJSONObject: ["id": next.id, "title": next.title]),
+          let json = String(data: data, encoding: .utf8)
+        else { return }
+        nextJSON = json
+      } else {
+        nextJSON = "null"
+      }
+
+      let relatedDicts = related.map { ["id": $0.id, "title": $0.title, "reason": $0.reason] }
       guard
-        let data = try? JSONSerialization.data(withJSONObject: payload),
-        let json = String(data: data, encoding: .utf8)
+        let relatedData = try? JSONSerialization.data(withJSONObject: relatedDicts),
+        let relatedJSON = String(data: relatedData, encoding: .utf8)
       else { return }
-      webView.evaluateJavaScript("window.ReaderApp.setRelated(\(json));", completionHandler: nil)
+
+      webView.evaluateJavaScript(
+        "window.ReaderApp.setTail(\(nextJSON), \(relatedJSON));",
+        completionHandler: nil
+      )
     }
 
     private static func key(for payload: ReaderPayload) -> String {
@@ -233,17 +267,19 @@ struct ReaderWebView: UIViewRepresentable {
         if let pending = pendingPayload {
           pendingPayload = nil
           renderedKey = Self.key(for: pending)
-          appliedRelatedKey = nil
+          appliedTailKey = nil
           render(pending)
         }
         // 相关内容可能比页面就绪更早算好，补发一次。
-        applyRelated(parent.related, force: true)
+        applyTail(next: parent.nextDoc, related: parent.related, force: true)
       case "siyuanLink":
         if let href = body["href"] as? String { parent.onSiYuanLink(href) }
       case "externalLink":
         if let href = body["href"] as? String { parent.onExternalLink(href) }
       case "nextDoc":
         parent.onPullNext?()
+      case "swipeBack":
+        parent.onSwipeBack?()
       default:
         break
       }

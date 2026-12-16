@@ -23,6 +23,11 @@ struct ReaderEntry: Hashable, Identifiable {
 struct ReaderView: View {
   @EnvironmentObject private var state: AppState
   @Environment(\.colorScheme) private var colorScheme
+  /// 侧滑返回（阅读页走 JS 回传，见 `onSwipeBack`）。
+  /// 和顶栏返回按钮共用同一个动作：它会同时更新 `NavigationLink(isActive:)`
+  /// 绑定和导航栈，直接 `popViewController` 只改栈不改绑定，SwiftUI 下一轮
+  /// 会把页面再推回来（那正是「侧滑没反应」的旧症状）。
+  @Environment(\.dismiss) private var dismiss
 
   let entry: ReaderEntry
 
@@ -68,7 +73,9 @@ struct ReaderView: View {
     .navigationBarHidden(true)
     // 同上：忽略系统 top，`TopBar` 按屏幕真值补回。
     .ignoresTopSafeAreaForTopBar()
-    .enablesSwipeBack()
+    // 侧滑：正文渲染出来之后交给 JS（`reader.js` 的「侧滑返回」→ `onSwipeBack`）；
+    // 加载中 / 错误页没有 WebView 也没有 JS，那边由原生手势接。
+    .enablesSwipeBack(when: payload == nil || errorText != nil)
     .hidesTabBar()
     .overlay(alignment: .bottom) {
       if let toast {
@@ -160,10 +167,6 @@ struct ReaderView: View {
     }
   }
 
-  /// 「下一篇」条的高度。Swift 侧布局与 JS 侧底部留白必须用同一个数，
-  /// 否则会出现「最后一行被条遮住」或「条下面多一截空白」。
-  private static let nextBarHeight: CGFloat = 52
-
   private func readerContent(api: SiYuanAPI, payload: ReaderPayload) -> some View {
     // `GeometryReader` 只干一件事：**坐庄转屏**。
     //
@@ -177,13 +180,15 @@ struct ReaderView: View {
     // 而窗口尺寸变了它一定会——这就是转屏后重新读一次 `windowBottomInset` 的时机。
     // 内容不使用 geo 给的尺寸：`ZStack` 里的 `Color` 自己填满 proposed size。
     GeometryReader { _ in
-      let homeInset = WindowSafeArea.bottomInset
-      let contentInset = homeInset + (nextEntry == nil ? 0 : Self.nextBarHeight)
+      // 底部只让出家指示条：「下一篇」已经放进正文流末尾（见 `reader.js`
+      // 的「文末模块」），不再需要为悬浮条预留高度，也就没有「条高算错
+      // → 最后一行被遮」这类问题。
+      let contentInset = WindowSafeArea.bottomInset
 
       ZStack(alignment: .top) {
         // 纸色铺底。正文 webView 不再自己 `ignoresSafeArea`：
         // 父层已经铺到底了，它跟着铺到底即可，平色纸就一直延伸到
-        // 家指示条下面，暗色下也不会在「下一篇」条下方露一条黑。
+        // 家指示条下面，暗色下也不会在文末模块下方露一条黑。
         //
         // webView 自身**不给底部 padding**：让位全交给 JS 的 `body { padding-bottom }`。
         // 两边都留会双重留空——正文末尾凭空多出一大段空白。
@@ -197,6 +202,8 @@ struct ReaderView: View {
           onSiYuanLink: handleSiYuanLink,
           onExternalLink: openExternal,
           onPullNext: { goToNext() },
+          onSwipeBack: { dismissReader() },
+          nextDoc: tailNextDoc,
           related: related
         )
 
@@ -205,12 +212,6 @@ struct ReaderView: View {
             .padding(8)
             .background(Color(.systemBackground).opacity(0.85), in: Capsule())
             .padding(.top, 8)
-        }
-      }
-      .overlay(alignment: .bottom) {
-        if let nextEntry {
-          nextDocBar(nextEntry)
-            .padding(.bottom, homeInset)
         }
       }
     }
@@ -247,43 +248,14 @@ struct ReaderView: View {
 
   // MARK: - 下一篇
 
-  /// 底部「下一篇」条。
+  /// 文末「下一篇」模块要显示的那一条。
   ///
-  /// 只给「同目录」下的下一篇，不跨目录：读完一本书的最后一章不应该跳到
-  /// 另一本书的第一章（那会让「下一篇」变成不可预测的传送门）。
-  /// 没有下一篇时整条不显示，也就不占高度。
-  private func nextDocBar(_ next: ReaderEntry) -> some View {
-    Button {
-      goToNext()
-    } label: {
-      HStack(spacing: 10) {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("下一篇")
-            .font(.system(size: 11))
-            .foregroundColor(Palette.textTertiary)
-          Text(next.title)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundColor(Palette.textPrimary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        Spacer(minLength: 8)
-        Image(systemName: "chevron.forward")
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundColor(Palette.accent)
-      }
-      .padding(.horizontal, 16)
-      .frame(maxWidth: .infinity)
-      .frame(height: Self.nextBarHeight)
-      // 用纸色而不是 `surface`：这条紧贴在正文下面，必须和正文同色，
-      // 否则底部会出现一条比纸更白（暗色下更亮）的带子，像多了一格 toolbar。
-      .background(Palette.paper)
-      .overlay(alignment: .top) {
-        Rectangle().fill(Palette.hairline).frame(height: Metric.hairlineWidth)
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
+  /// `RelatedDoc` 而不是 `ReaderEntry`：它现在和「相关内容」走同一条通道
+  /// （`reader.js` 的同一套 DOM 与样式）。`reason` 留空——文末那块的标题
+  /// 已经写着「下一篇」，副标题再重复一遍标题就是噪音。
+  private var tailNextDoc: RelatedDoc? {
+    guard let nextEntry else { return nil }
+    return RelatedDoc(id: nextEntry.docId, title: nextEntry.title, reason: "")
   }
 
   /// 当前文档在同目录下的下一篇。
@@ -399,6 +371,19 @@ struct ReaderView: View {
         guard let node = ShelfStore.shared.node(for: hit.id) else { return nil }
         return RelatedDoc(id: hit.id, title: node.title, reason: hit.reason)
       }
+    }
+  }
+
+  /// 侧滑返回。
+  ///
+  /// 就地跳转（文档内链接 / 「下一篇」）会让同一个 `ReaderView` 换正文而不改
+  /// 导航栈。这时侧滑的直觉是「回到刚才那篇」，不是「退出阅读页」——
+  /// 和右上角菜单里的「返回上一篇」保持一致。没有历史时才真的退出。
+  private func dismissReader() {
+    if !history.isEmpty {
+      goBackInHistory()
+    } else {
+      dismiss()
     }
   }
 

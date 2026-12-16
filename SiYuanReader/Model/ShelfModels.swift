@@ -642,13 +642,32 @@ final class ShelfStore: ObservableObject {
   /// 用 14 位时间串的前 8 位做字符串前缀比较，不解析成 `Date`：
   /// 全库 617 条，逐个 `DocDateFormat.parsed` 是几百次 `Calendar` 构造，
   /// 而前缀比较只是一次 `hasPrefix`。
+  ///
+  /// ## 为什么这里**不能**复用 `isIndexDocument`（2026-12-16 修）
+  ///
+  /// 上一版用的是 `ownBlockCount > 0 && !isIndexDocument`，结果用户当天新建的
+  /// 「杭钢国贸交流会」在「今日」里完全不显示。实测那篇是
+  /// `own=38, total=510, maxp=18`：全篇都是短句提纲（「以现货为主，期货服务现货」
+  /// 「追求稳定，确定性高的业务利润」），**没有一段超过 80 字**。
+  ///
+  /// 而 `isIndexDocument` 的 `maxParagraphLength < 80` 是为「为你推荐」设计的判据：
+  /// 推荐要的是「一篇文章」，把只有标题链接堆叠的目录页推给用户没意义。
+  /// 但「今日」回答的是完全不同的问题——**「我今天动过哪些文档」**。
+  /// 今天新写的大纲、待办、会议纪要本来就都是短句，用「像不像一篇文章」
+  /// 去筛「今天做过什么」是范畴错误。
+  ///
+  /// 所以这里只保留真正必要的条件：
+  /// - `hasOwnContent`：自己完全没有正文的（空日期页、空归档夹）进来看不到东西；
+  /// 并且不再额外排掉「有子文档的」：一篇今天写过的正文即使下面挂了几个
+  /// 子文档，它自己仍是今天动过的内容（容器文档已被 `ownBlockCount > 0`
+  /// 这一条自然排除——容器就是「有子文档但自己没正文」）。
+  ///
+  /// 其余全部放行：今日页宁可多显示几篇，也不该静默漏掉用户刚写的东西。
   func todayRows(in notebookId: String, dayStamp: String) -> [ShelfRow] {
     guard !dayStamp.isEmpty else { return [] }
     return documents
       .filter { $0.box == notebookId }
-      // 文档本身要有正文：目录页「今天被动过」通常只是子文档变了，
-      // 用户点进去看不到任何新内容。
-      .filter { $0.ownBlockCount > 0 && !$0.isIndexDocument }
+      .filter { $0.ownBlockCount > 0 }
       .filter { row in
         (row.updated ?? "").hasPrefix(dayStamp) || (row.created ?? "").hasPrefix(dayStamp)
       }
